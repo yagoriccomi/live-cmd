@@ -853,6 +853,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// zstd ponta a ponta: host anuncia a cap; upload e download comprimidos chegam idênticos (SHA do original).
+    #[test]
+    fn remote_zstd_up_down() {
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        crate::tests::fdir();
+        let (h, dir) = host("zstd");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let otk = h.issue_otk(Instant::now()).unwrap();
+        let (on, rx) = events();
+        let c = Client::remote_with(SigningKey::from_bytes(&[35; 32]), RemotePin { host_pk: h.pk(), room: ROOM.into(), server }, Some(otk), on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        assert!(c.caps().iter().any(|x| x == "zstd"));
+        let (src, dst) = (dir.join("z.txt"), dir.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let data = b"linha compressivel ".repeat(20_000);
+        std::fs::write(&src, &data).unwrap();
+        let up = c.upload_stream(&Client::new_fid().unwrap(), false, true, &src, dst.to_str(), None, None, Arc::new(|_, _| true)).unwrap();
+        assert!(std::fs::read(dst.join("z.txt")).unwrap() == data);
+        let back = dir.join("back.part");
+        c.download(up.as_deref().unwrap_or(dst.join("z.txt").to_str().unwrap()), &back, true, Arc::new(|_, _| true)).unwrap();
+        assert!(std::fs::read(&back).unwrap() == data);
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// OTK errada: o host recusa e o cliente para sem nova tentativa, com o código C2.
     #[test]
     fn remote_bad_otk_stops_with_code() {
