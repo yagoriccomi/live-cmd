@@ -74,10 +74,10 @@ Comandos Tauri (em `xfer.rs`):
 |---|---|---|---|---|---|
 | F1 | 029 | `xfer.rs` + SFTP + local fs + streaming/resume live-cmd + evento `xfer` | alto | — | feito (SFTP v3 próprio em `sftp.rs`, sem `russh-sftp`/tokio; live-cmd: pasta chega como `.zip` sem extração e `mkdir` C4 = `UNSUPPORTED`, follow-up; retomada de upload live-cmd existe em `upload_stream`, ainda não exposta no `xfer_upload`) |
 | F2 | 033 | árvore lateral + Ctrl+Shift+E + `@caminho` + regex POSIX (sobre o contrato) | médio | contrato | feito (UI; E2E 085 escrito, aguarda backend) |
-| F3 | 030 | soltar no terminal pela fila (`archives`, escolher pasta sem cwd, `NO_SFTP`) | médio | F1 | pendente |
+| F3 | 030 | soltar no terminal pela fila (`archives`, escolher pasta sem cwd, `NO_SFTP`) | médio | F1 | feito (E2E 086 local; remoto, escolher pasta e NO_SFTP sem E2E) |
 | F4 | 032 | faixas configuráveis, zstd seletivo, `-C`, limite de banda, bloco alterado | alto | F1 | pendente |
 | F5 | 031 | janela do explorador (2 colunas, fila) | médio | F1 | feito (E2E 087; follow-ups: terminal ouvir `xfer-mention`, pasta para live-cmd vira .zip) |
-| F6 | 034 | Ctrl+clique remoto + limpeza de temporários | médio | F1 | pendente |
+| F6 | 034 | Ctrl+clique remoto + limpeza de temporários | médio | F1 | feito (teste Rust; abrir remoto sem E2E, falta host) |
 | F7 | 035 | histórico por máquina | médio | F1, F5 | feito (`xhist.rs`, testes Rust) |
 
 ## 8. Plano de Testes
