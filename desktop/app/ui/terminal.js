@@ -1575,7 +1575,14 @@ for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("click", (e)
 for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("mousemove", (e) => scr.classList.toggle("ctrl", e.ctrlKey));
 
 // Arrastar arquivo(s): sessão local cola o(s) caminho(s) entre aspas; remota envia ao outro PC (pasta atual da sessão, senão a padrão do host).
-window.__TAURI__.event.listen("term-cwd", (e) => { dropCwds[e.payload.key] = e.payload.cwd || undefined; renderSidebar(); syncTree(); }); // #11: nome do card segue o `cd`
+// 035: histórico do explorador menciona o arquivo na aba ativa, se for da mesma máquina (chave igual a `xhist::host_key`).
+window.__TAURI__.event.listen("xfer-mention", ({ payload: { key, text } }) => {
+  const t = activeTab(), s = t && sshOf(t);
+  const k = !t ? null : s ? `ssh:${s.user || ""}@${s.host || ""}:${s.port || 22}` : t.conn === LOCAL ? "local" : `lc:${t.conn}`;
+  const m = k === key && mention(text, dropCwds[t.key]);
+  if (m) send(m, t); else banner("Abra um terminal dessa máquina para mencionar o arquivo.", "warn");
+});
+window.__TAURI__.event.listen("term-cwd",(e) => { dropCwds[e.payload.key] = e.payload.cwd || undefined; renderSidebar(); syncTree(); }); // #11: nome do card segue o `cd`
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(async ({ payload }) => {
   if (payload.type !== "drop" || !payload.paths?.length) return;
   // Solto sobre um painel: ele vira o focado e recebe o(s) arquivo(s); fora dos painéis vale o focado.
