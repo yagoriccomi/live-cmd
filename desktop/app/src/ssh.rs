@@ -119,15 +119,21 @@ pub fn sq(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
 // ponytail: uma conexão ssh por consulta (git/CPU a cada 15/3 s); OpenSSH do Windows não tem ControlMaster.
 pub fn exec(s: &settings::SshServer, cmd: &str, timeout: Duration) -> Option<String> { exec_in(s, cmd, None, timeout) }
 
-/// `exec` com `input` no stdin do comando remoto.
-pub fn exec_in(s: &settings::SshServer, cmd: &str, input: Option<Vec<u8>>, timeout: Duration) -> Option<String> {
+/// `ssh.exe` sem janela com as opções do servidor; falta só `-- host ...`.
+pub fn base(s: &settings::SshServer) -> std::process::Command {
     let mut c = std::process::Command::new(live_cmd_echo::ssh::exe());
     c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-T", "-p", &s.port.to_string()]);
     if !s.user.is_empty() { c.arg("-l").arg(&s.user); }
     if let Some(k) = &s.key { c.arg("-i").arg(k); }
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+    c
+}
+
+/// `exec` com `input` no stdin do comando remoto.
+pub fn exec_in(s: &settings::SshServer, cmd: &str, input: Option<Vec<u8>>, timeout: Duration) -> Option<String> {
+    let mut c = base(s);
     // `--` antes do host: nada depois vira opção do ssh.
     c.arg("--").arg(&s.host).arg(cmd);
-    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
     let stdin = if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() };
     let mut ch = c.stdin(stdin).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     if let (Some(data), Some(mut w)) = (input, ch.stdin.take()) { std::thread::spawn(move || { let _ = std::io::Write::write_all(&mut w, &data); }); }
@@ -162,7 +168,7 @@ fn put_via(exec: impl Fn(&str, Vec<u8>) -> Option<String>, cwd: Option<&str>, su
 }
 
 /// Texto entre aspas simples do PowerShell (`'` vira `''`).
-fn pq(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+pub fn pq(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
 
 /// Versão PowerShell de [`put`]: stdin binário em `<cwd>/<sub>` ou `$HOME/<fallback>`; escreve o caminho absoluto.
 fn ps_put(cwd: Option<&str>, sub: &str, fallback: &str, name: &str) -> String {
