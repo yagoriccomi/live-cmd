@@ -189,7 +189,7 @@ pub fn pq(s: &str) -> String {
 /// Versão PowerShell de [`put`]: 1ª linha do stdin = pasta (vazia = `$HOME/<fallback>`), o resto vai binário para `<pasta>/<sub>/<name>`.
 /// Lê a linha byte a byte: um `StreamReader` guardaria em buffer parte do arquivo.
 fn ps_put(sub: &str, fallback: &str, name: &str) -> String {
-    format!("$s=[Console]::OpenStandardInput(); $b=New-Object IO.MemoryStream; while(($c=$s.ReadByte()) -ne 10){{ if($c -lt 0){{ exit 1 }}; $b.WriteByte($c) }}; \
+    format!("$ErrorActionPreference='Stop'; $s=[Console]::OpenStandardInput(); $b=New-Object IO.MemoryStream; while(($c=$s.ReadByte()) -ne 10){{ if($c -lt 0){{ exit 1 }}; $b.WriteByte($c) }}; \
 $d=[Text.Encoding]::UTF8.GetString($b.ToArray()).TrimEnd([char]13); $d=$(if($d){{ Join-Path $d {} }}else{{ Join-Path $HOME {} }}); \
 New-Item -ItemType Directory -Force -Path $d | Out-Null; $p=Join-Path $d {}; $f=[IO.File]::Create($p); $s.CopyTo($f); $f.Close(); [Console]::Out.Write($p)",
         pq(sub), pq(fallback), pq(name))
@@ -245,12 +245,12 @@ mod tests {
         // Servidor Windows falso: sh falha, PowerShell grava e devolve caminho com unidade.
         // Pasta hostil do OSC 7: nunca aparece no texto do comando, só na 1ª linha do stdin.
         let evil = "C:\\u&calc&’;x‘";
-        let r = put_via(|cmd, d| { calls.borrow_mut().push((cmd.to_owned(), d)); cmd.starts_with("$s=").then(|| "C:\\u\\screenshots\\a.png\r\n".into()) },
+        let r = put_via(|cmd, d| { calls.borrow_mut().push((cmd.to_owned(), d)); cmd.starts_with("$ErrorActionPreference").then(|| "C:\\u\\screenshots\\a.png\r\n".into()) },
             Some(evil), "screenshots", "Pictures", "a.png", b"img".to_vec());
         assert_eq!(r.as_deref(), Ok(r"C:\u\screenshots\a.png"));
         let c = calls.borrow();
         assert_eq!(c.len(), 2);
-        assert!(c[0].0.starts_with("IFS= read -r d;") && c[1].0.starts_with("$s="));
+        assert!(c[0].0.starts_with("IFS= read -r d;") && c[1].0.starts_with("$ErrorActionPreference"));
         assert!(c.iter().all(|(cmd, d)| !cmd.contains("calc") && *d == [format!("{evil}\n").as_bytes(), b"img"].concat()));
         // Sem cwd: linha vazia; quebra de linha na pasta é recusada antes de rodar.
         assert_eq!(put_via(|_, d| { assert_eq!(d, b"\nx"); Some("/h/f/a.png".into()) }, None, "s", "f", "a.png", b"x".to_vec()).as_deref(), Ok("/h/f/a.png"));
@@ -262,6 +262,8 @@ mod tests {
     #[test]
     fn ps_put_cita_sub_e_nome() {
         let c = ps_put("screenshots", "Pictures/Screenshots", "a'b.png");
+        // Falha de New-Item/Create encerra com erro: nunca imprime caminho de arquivo que não existe.
+        assert!(c.starts_with("$ErrorActionPreference='Stop';"));
         assert!(c.contains("Join-Path $d 'screenshots'") && c.contains("Join-Path $HOME 'Pictures/Screenshots'"));
         assert!(c.contains("Join-Path $d 'a''b.png';"));
     }
