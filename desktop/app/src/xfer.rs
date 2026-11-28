@@ -406,10 +406,10 @@ pub fn xfer_mkdir(app: AppHandle, tab: Tab, path: String) -> R<()> {
 
 /// Envio live-cmd com retomada: queda de conexão retoma o mesmo `fid` (o host só guarda chunks de SHA conferido);
 /// origem alterada entre tentativas reprova no SHA final e recomeça do zero uma vez.
-fn live_up(c: &Client, src: &Path, dir: Option<&str>, sid: Option<&str>, z: bool, prog: live_cmd_echo::Prog) -> R<Option<String>> {
+fn live_up(c: &Client, src: &Path, dir: Option<&str>, sid: Option<&str>, z: bool, kind: Option<&str>, prog: live_cmd_echo::Prog) -> R<Option<String>> {
     let (mut fid, mut resume, mut fresh) = (Client::new_fid()?, false, false);
     for _ in 0..4 {
-        match c.upload_stream(&fid, resume, z, src, dir, sid, None, prog.clone()) {
+        match c.upload_stream(&fid, resume, z, src, dir, sid, kind, prog.clone()) {
             Err(e) if e == "NOT_CONNECTED" || e == "EXPIRED" => resume = true,
             Err(e) if (e == "HASH_MISMATCH" || resume && e == "NOT_FOUND") && !fresh => { (fid, resume, fresh) = (Client::new_fid()?, false, true) }
             r => return r,
@@ -437,12 +437,15 @@ pub fn xfer_upload(app: AppHandle, tab: Tab, src: String, dir: Option<String>) -
                 let dir = match (dir, &mut d) { (Some(x), _) => x, (None, Fs::Sftp(f, _)) => f.realpath(".")?, _ => unreachable!() };
                 put(&sp, &mut d, &dir, &ev.job, &ev.cancel, &t, &prog)
             }
-            // Pasta para live-cmd chega como `nome.zip`: o host ainda não extrai (follow-up do plano).
+            // Pasta vai como ZIP; host com a cap `unzip` extrai e publica a pasta, host antigo deixa `nome.zip`.
             Back::Live(c, sid) => {
+                let caps = c.caps();
                 let zp = if sp.is_dir() { let z = tmp_zip(&ev.job, &name)?; zip_dir(&sp, &z, &ev.cancel)?; Some(z) } else { None };
                 let size = fs::metadata(&sp).map_or(0, |m| m.len());
-                let z = zp.is_none() && ssh_c(size, &name, &t) && c.caps().iter().any(|x| x == "zstd");
-                let r = live_up(&c, zp.as_deref().unwrap_or(&sp), dir.as_deref(), sid.as_deref(), z, ev.arc());
+                let has = |k: &str| caps.iter().any(|x| x == k);
+                let z = zp.is_none() && ssh_c(size, &name, &t) && has("zstd");
+                let kind = (zp.is_some() && has("unzip")).then_some("folder_zip");
+                let r = live_up(&c, zp.as_deref().unwrap_or(&sp), dir.as_deref(), sid.as_deref(), z, kind, ev.arc());
                 if let Some(z) = zp { let _ = fs::remove_dir_all(z.parent().unwrap()); }
                 r.map(Option::unwrap_or_default)
             }

@@ -215,7 +215,7 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
             if !ok { return Err(InvalidMessage); }
             let overwrite = if batch.is_some() { false } else { o["overwrite"].as_bool().ok_or(InvalidMessage)? };
             // `kind`: o host escolhe a subpasta (print/arquivo); só os dois valores fixos, nada vira caminho.
-            let kind = match opt_s("kind")?.as_deref() { None => None, Some("print") => Some("print"), Some("file") => Some("file"), _ => return Err(InvalidMessage) };
+            let kind = match opt_s("kind")?.as_deref() { None => None, Some("print") => Some("print"), Some("file") => Some("file"), Some("folder_zip") => Some("folder_zip"), _ => return Err(InvalidMessage) };
             Req::UploadInit { file_id: id("file_id")?, session_id: opt_id("session_id")?, filename, target_dir, size, overwrite, sha256: unhex(s("sha256")?).ok_or(InvalidMessage)?, batch, kind, zstd: zstd()? }
         }
         "file_download_init" if o.contains_key("batch_id") => {
@@ -371,6 +371,8 @@ struct T {
     queue: BTreeSet<u32>, sent: BTreeSet<u32>,
     /// `encoding: "zstd"` pedido no init.
     zstd: bool,
+    /// `kind: "folder_zip"` (cap `unzip`): extrai após o SHA e publica a pasta.
+    unzip: bool,
 }
 impl T {
     fn has(&self, i: u32) -> bool { self.bitmap[i as usize / 8] >> (i % 8) & 1 == 1 }
@@ -378,7 +380,7 @@ impl T {
         json!({"schema_version":1,"file_id":uuid_str(fid),"owner_client_pk":hex(&self.owner),"direction":if self.up {"upload"} else {"download"},
             "filename":self.filename,"path":self.dir.to_str(),"overwrite":self.overwrite,"size_bytes":u64s(self.size),"total_chunks":self.total,
             "sha256":hex(&self.sha),"created_at":u64s(self.created),"last_valid_chunk_at":u64s(self.last),
-            "dir_volume":self.dir_id.0,"dir_index":u64s(self.dir_id.1),"mtime_ms":u64s(self.mtime),"zstd":self.zstd})
+            "dir_volume":self.dir_id.0,"dir_index":u64s(self.dir_id.1),"mtime_ms":u64s(self.mtime),"zstd":self.zstd,"unzip":self.unzip})
     }
     /// Download: a versão iniciada mudou (tamanho, mtime ou identidade; §4).
     /// Em rede, com prazo (§8B).
@@ -402,7 +404,7 @@ fn load(p: &Path) -> Option<(Fid, T)> {
     let size = u("size_bytes")?;
     let mut t = T { owner: unhex(s("owner_client_pk")?)?, up, filename: s("filename")?.into(), dir: s("path")?.into(),
         dir_id: (m.get("dir_volume")?.as_u64()? as u32, u("dir_index")?), overwrite: m.get("overwrite")?.as_bool()?, mtime: u("mtime_ms")?,
-        size, total: total_chunks(size) as u32, sha: unhex(s("sha256")?)?, created: u("created_at")?, last: u("last_valid_chunk_at")?, zstd: m.get("zstd").and_then(Value::as_bool).unwrap_or(false), ..T::default() };
+        size, total: total_chunks(size) as u32, sha: unhex(s("sha256")?)?, created: u("created_at")?, last: u("last_valid_chunk_at")?, zstd: m.get("zstd").and_then(Value::as_bool).unwrap_or(false), unzip: m.get("unzip").and_then(Value::as_bool).unwrap_or(false), ..T::default() };
     if up {
         t.bitmap = fs::read(p.join("bitmap")).ok().filter(|b| b.len() == (t.total as usize).div_ceil(8))?;
         t.done = (0..t.total).filter(|i| t.has(*i)).count() as u32;
@@ -435,6 +437,37 @@ fn copy_beat(a: &mut fs::File, o: &mut fs::File, beat: &dyn Fn() -> bool) -> io:
     loop { let n = a.read(&mut b)?; if n == 0 { return Ok(()); } o.write_all(&b[..n])?; if !beat() { return Err(gave_up()); } }
 }
 /// Nome livre "nome (n).ext" no host (§8A conflitos).
+/// `file_complete`; com `unzip`, o ZIP (SHA já conferido) vira a pasta `nome` livre. Extração falha: fica o ZIP.
+fn complete(fid: &Fid, saved: String, unzip: bool) -> Value {
+    let path = if unzip { unpack(Path::new(&saved), fid).map(|p| p.to_string_lossy().into_owned()).unwrap_or(saved) } else { saved };
+    json!({"type":"file_complete","file_id":uuid_str(fid),"path":path})
+}
+/// Extrai numa pasta oculta ao lado, recusando entradas fora dela (zip-slip, absoluto, `..`), e só então publica sem sobrescrever.
+// ponytail: extração síncrona no laço do host; vira tarefa à parte se pastas grandes travarem o canal.
+fn unpack(zp: &Path, fid: &Fid) -> io::Result<PathBuf> {
+    let bad = |e: &str| io::Error::other(e.to_owned());
+    let zb = |e: zip::result::ZipError| io::Error::other(e);
+    let dir = zp.parent().ok_or_else(|| bad("raiz"))?;
+    let name = zp.file_stem().and_then(|n| n.to_str()).ok_or_else(|| bad("nome"))?;
+    let mut a = zip::ZipArchive::new(fs::File::open(zp)?).map_err(zb)?;
+    if (0..a.len()).any(|i| a.by_index(i).map_or(true, |f| f.enclosed_name().is_none())) { return Err(bad("UNSAFE_PATH")); }
+    let tmp = dir.join(format!(".{name}.{}.lcunz", uuid_str(fid)));
+    let r = (|| {
+        fs::create_dir(&tmp)?;
+        for i in 0..a.len() {
+            let mut f = a.by_index(i).map_err(zb)?;
+            let p = tmp.join(f.enclosed_name().ok_or_else(|| bad("UNSAFE_PATH"))?);
+            if f.is_dir() { fs::create_dir_all(&p)?; continue }
+            if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
+            io::copy(&mut f, &mut create_new(&p)?)?;
+        }
+        let fin = dir.join(if fs::symlink_metadata(dir.join(name)).is_ok() { free_name(dir, name) } else { name.to_owned() });
+        fs::rename(&tmp, &fin)?;
+        Ok(fin)
+    })();
+    if r.is_err() { let _ = fs::remove_dir_all(&tmp); } else { rm(zp); }
+    r
+}
 fn free_name(dir: &Path, name: &str) -> String {
     let (stem, ext) = match name.rfind('.') { Some(i) if i > 0 => (&name[..i], &name[i..]), _ => (name, "") };
     (1..).map(|n| format!("{stem} ({n}){ext}")).find(|c| fs::symlink_metadata(dir.join(c)).is_err()).unwrap()
@@ -621,8 +654,8 @@ impl Files {
             }
             Req::FsList { path, cursor, .. } => self.fs_list(path, cwd, cursor, now).map(|v| (v, vec![])),
             Req::UploadInit { file_id, size, sha256, batch: Some((bid, rel)), .. } => self.batch_file_up(conn, pk, file_id, bid, &rel, size, sha256, now),
-            Req::UploadInit { file_id, filename, target_dir, size, overwrite, sha256, zstd, .. } =>
-                self.upload_init(conn, pk, file_id, filename, target_dir.map(PathBuf::from).or(cwd.map(Into::into)), size, overwrite, sha256, now).map(|v| { if let Some(t) = self.t.get_mut(&file_id) { t.zstd = zstd; let _ = self.persist(&file_id, &self.t[&file_id]); } v }),
+            Req::UploadInit { file_id, filename, target_dir, size, overwrite, sha256, zstd, kind, .. } =>
+                self.upload_init(conn, pk, file_id, filename, target_dir.map(PathBuf::from).or(cwd.map(Into::into)), size, overwrite, sha256, now).map(|v| { if let Some(t) = self.t.get_mut(&file_id) { t.zstd = zstd; t.unzip = kind == Some("folder_zip"); let _ = self.persist(&file_id, &self.t[&file_id]); } v }),
             Req::DownloadInit { file_id, batch: Some((bid, rel)), .. } => self.batch_file_down(conn, pk, file_id, bid, &rel, now).map(|v| (v, vec![])),
             Req::DownloadInit { file_id, path, zstd, .. } => self.download_init(conn, pk, file_id, &path, now).map(|v| { if let Some(t) = self.t.get_mut(&file_id) { t.zstd = zstd; let _ = self.persist(&file_id, &self.t[&file_id]); } (v, vec![]) }),
             Req::Get { file_id, ranges } => self.get(conn, pk, file_id, &ranges).map(|_| (Value::Null, vec![])),
@@ -987,7 +1020,7 @@ impl Files {
             t.file = None;
             if is_net(&t.dir) && !fail {
                 match net_put(part.clone(), tmp, fin, t.overwrite, t.sha, pre, ms) {
-                    Ok(()) => { self.delete(fid, now); return json!({"type":"file_complete","file_id":uuid_str(fid),"path":saved}); }
+                    Ok(()) => { let u = t.unzip; self.delete(fid, now); return complete(fid, saved, u); }
                     Err(e) => { t.file = fs::OpenOptions::new().read(true).write(true).open(&part).ok(); break 'f e; }
                 }
             }
@@ -1000,7 +1033,7 @@ impl Files {
                 Ok(tmp.clone())
             })().and_then(|src| move_file(&src, &fin, t.overwrite));
             match r {
-                Ok(()) => { self.delete(fid, now); return json!({"type":"file_complete","file_id":uuid_str(fid),"path":saved}); }
+                Ok(()) => { let u = t.unzip; self.delete(fid, now); return complete(fid, saved, u); }
                 Err(e) => {
                     rm(&tmp);
                     t.file = fs::OpenOptions::new().read(true).write(true).open(&part).ok();
@@ -1298,6 +1331,30 @@ mod tests {
         assert_eq!(req(&mut f, 1, &PK, json!({"type":"fs_mkdir","path":p.to_str()}), NOW).0["code"], "ALREADY_EXISTS");
         assert_eq!(req(&mut f, 1, &PK, json!({"type":"fs_mkdir","path":d.0.join("x/y").to_str()}), NOW).0["code"], "NOT_FOUND");
         for bad in ["rel/x", "C:/a/CON", "C:/a/fim."] { assert!(parse_control(&ctl(json!({"type":"fs_mkdir","path":bad})), CID).is_err(), "{bad}"); }
+    }
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(io::Cursor::new(vec![]));
+        for (n, b) in entries { w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap(); io::Write::write_all(&mut w, b).unwrap(); }
+        w.finish().unwrap().into_inner()
+    }
+    #[test] fn folder_zip_extracts_without_overwrite_and_rejects_slip() {
+        let d = tmp();
+        let mut f = files(&d);
+        let up = |f: &mut Files, data: &[u8]| {
+            let fid = new_fid();
+            req(f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"pasta.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+                "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(data)),"overwrite":false}), NOW);
+            send_all(f, fid, data).pop().unwrap()
+        };
+        fs::create_dir(d.0.join("pasta")).unwrap();
+        let done = up(&mut f, &zip_of(&[("a.txt", b"um"), ("sub/b.txt", b"dois")]));
+        assert_eq!(done["path"], json!(d.0.join("pasta (1)").to_str()));
+        assert_eq!(fs::read(d.0.join("pasta (1)/sub/b.txt")).unwrap(), b"dois");
+        assert!(fs::read_dir(d.0.join("pasta")).unwrap().next().is_none(), "existente intacta");
+        let done = up(&mut f, &zip_of(&[("ok.txt", b"x"), ("../fora.txt", b"mal")]));
+        assert!(done["path"].as_str().unwrap().ends_with(".zip"), "fica o ZIP");
+        assert!(!d.0.join("fora.txt").exists() && !d.0.join("../fora.txt").exists());
+        assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")), "sem temporário");
     }
     fn ticked(f: &mut Files, now: u64) -> Vec<Value> { f.tick(now).into_iter().map(|x| x.1).collect() }
     /// Envia todos os chunks e força o commit por tempo.
