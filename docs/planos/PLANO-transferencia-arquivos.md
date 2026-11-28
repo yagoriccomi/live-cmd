@@ -72,7 +72,7 @@ Comandos Tauri (em `xfer.rs`):
 
 | # | Ticket | Fatia | Nível | Depende | Estado |
 |---|---|---|---|---|---|
-| F1 | 029 | `xfer.rs` + SFTP + local fs + streaming/resume live-cmd + evento `xfer` | alto | — | em andamento |
+| F1 | 029 | `xfer.rs` + SFTP + local fs + streaming/resume live-cmd + evento `xfer` | alto | — | feito (SFTP v3 próprio em `sftp.rs`, sem `russh-sftp`/tokio; live-cmd: pasta chega como `.zip` sem extração e `mkdir` C4 = `UNSUPPORTED`, follow-up; retomada de upload live-cmd existe em `upload_stream`, ainda não exposta no `xfer_upload`) |
 | F2 | 033 | árvore lateral + Ctrl+Shift+E + `@caminho` + regex POSIX (sobre o contrato) | médio | contrato | feito (UI; E2E 085 escrito, aguarda backend) |
 | F3 | 030 | soltar no terminal pela fila (`archives`, escolher pasta sem cwd, `NO_SFTP`) | médio | F1 | pendente |
 | F4 | 032 | faixas configuráveis, zstd seletivo, `-C`, limite de banda, bloco alterado | alto | F1 | pendente |
