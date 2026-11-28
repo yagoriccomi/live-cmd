@@ -1332,6 +1332,19 @@ mod tests {
         assert_eq!(req(&mut f, 1, &PK, json!({"type":"fs_mkdir","path":d.0.join("x/y").to_str()}), NOW).0["code"], "NOT_FOUND");
         for bad in ["rel/x", "C:/a/CON", "C:/a/fim."] { assert!(parse_control(&ctl(json!({"type":"fs_mkdir","path":bad})), CID).is_err(), "{bad}"); }
     }
+    /// Origem mudou entre a 1a tentativa e a retomada: os chunks velhos têm SHA de chunk válido, mas o SHA total reprova e nada é publicado.
+    #[test] fn resume_with_changed_block_fails_whole_sha() {
+        let d = tmp();
+        let mut f = files(&d);
+        let old: Vec<u8> = (0..3 * 65536u32).map(|i| i as u8).collect();
+        let mut new = old.clone(); new[70000] ^= 1;
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"m.bin","target_dir":d.0.to_str(),
+            "size_bytes":new.len().to_string(),"chunk_size":65536,"total_chunks":3,"sha256":hex(&sha(&new)),"overwrite":false}), NOW);
+        let last = send_all(&mut f, fid, &old).pop().unwrap();
+        assert_eq!(last["code"], "HASH_MISMATCH");
+        assert!(!d.0.join("m.bin").exists());
+    }
     fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(io::Cursor::new(vec![]));
         for (n, b) in entries { w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap(); io::Write::write_all(&mut w, b).unwrap(); }

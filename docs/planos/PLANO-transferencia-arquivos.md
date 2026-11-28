@@ -32,7 +32,7 @@
 | P2 | O `ssh::put` atual (exec + PowerShell) continua só para o print (Ctrl+V de imagem); arquivo arrastado passa a ir por SFTP. | D2 vale para "soltar arquivo"; print é recurso já entregue (v0.2.5). | Migrar o print para SFTP também. |
 | P3 | Terminal local usa o sistema de arquivos direto (`std::fs`), sem passar pelo host. | Mesmo PC; D4. | — |
 | P4 | Progresso por evento Tauri `xfer` (`{job, state, done, total, name, final_path?, error?}`), estados `queued|running|done|error|canceled`. | Padrão dos eventos já emitidos (`term-cwd`). | Ajustar a UI. |
-| P5 | zstd no live-cmd fica atrás de `encoding` opcional; host antigo recusa e o cliente reenvia sem compressão. | Spec §Compressão. | — |
+| P5 | zstd no live-cmd fica atrás de `encoding` opcional; host antigo recusaria o campo, então o cliente só o manda se o host anunciar a cap `zstd`. | Spec §Compressão. | — |
 | P6 | Histórico em `<data_dir>/xfer-history.jsonl`, uma linha por transferência concluída, com `host_key`. | Padrão do `history.jsonl`. | — |
 
 ## 4. Decisão Visual
@@ -72,10 +72,10 @@ Comandos Tauri (em `xfer.rs`):
 
 | # | Ticket | Fatia | Nível | Depende | Estado |
 |---|---|---|---|---|---|
-| F1 | 029 | `xfer.rs` + SFTP + local fs + streaming/resume live-cmd + evento `xfer` | alto | — | feito (SFTP v3 próprio em `sftp.rs`, sem `russh-sftp`/tokio; live-cmd: pasta chega como `.zip` sem extração e `mkdir` C4 = `UNSUPPORTED`, follow-up; retomada de upload live-cmd existe em `upload_stream`, ainda não exposta no `xfer_upload`) |
+| F1 | 029 | `xfer.rs` + SFTP + local fs + streaming/resume live-cmd + evento `xfer` | alto | — | feito (SFTP v3 próprio em `sftp.rs`, sem `russh-sftp`/tokio; live-cmd: extração de pasta, `fs_mkdir` e retomada de upload entregues na F4) |
 | F2 | 033 | árvore lateral + Ctrl+Shift+E + `@caminho` + regex POSIX (sobre o contrato) | médio | contrato | feito (UI; E2E 085 escrito, aguarda backend) |
 | F3 | 030 | soltar no terminal pela fila (`archives`, escolher pasta sem cwd, `NO_SFTP`) | médio | F1 | feito (E2E 086 local; remoto, escolher pasta e NO_SFTP sem E2E) |
-| F4 | 032 | faixas configuráveis, zstd seletivo, `-C`, limite de banda, bloco alterado | alto | F1 | parcial (f713b7e): faixas, extensões, `-C`, banda e bloco alterado SSH feitos; zstd no host, upload live-cmd com retomada, `mkdir` e extração de pasta no live-cmd pendentes |
+| F4 | 032 | faixas configuráveis, zstd seletivo, `-C`, limite de banda, bloco alterado | alto | F1 | feito (f713b7e, 59fb20b, abee8f1, 5e78936): faixas, extensões, `-C`, banda, bloco alterado SSH; live-cmd com `encoding: "zstd"` por chunk (SHA do original), `fs_mkdir`, `kind: "folder_zip"` extraído no host sem sobrescrever e recusando zip-slip, tudo atrás das caps `zstd`/`fs_mkdir`/`unzip`; retomada de upload no `xfer_upload` |
 | F5 | 031 | janela do explorador (2 colunas, fila) | médio | F1 | feito (E2E 087; follow-ups: terminal ouvir `xfer-mention`, pasta para live-cmd vira .zip) |
 | F6 | 034 | Ctrl+clique remoto + limpeza de temporários | médio | F1 | feito (teste Rust; abrir remoto sem E2E, falta host) |
 | F7 | 035 | histórico por máquina | médio | F1, F5 | feito (`xhist.rs`, testes Rust) |
