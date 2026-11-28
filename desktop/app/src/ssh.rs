@@ -168,11 +168,14 @@ pub fn put(s: &settings::SshServer, cwd: Option<&str>, sub: &str, fallback: &str
 fn put_via(exec: impl Fn(&str, Vec<u8>) -> Option<String>, cwd: Option<&str>, sub: &str, fallback: &str, name: &str, data: Vec<u8>) -> Result<String, String> {
     let name: String = name.chars().filter(|c| !matches!(c, '/' | '\\') && !c.is_control()).collect();
     if name.is_empty() || name == "." || name == ".." { return Err("INVALID_MESSAGE".into()); }
-    let dir = match cwd { Some(d) => format!("{}/{sub}", sq(d)), None => format!("\"$HOME\"/{fallback}") };
-    let cmd = format!("d={dir} && mkdir -p \"$d\" && cd \"$d\" && cat > {} && printf '%s/%s' \"$PWD\" {}", sq(&name), sq(&name));
-    if let Some(p) = exec(&cmd, data.clone()).filter(|p| p.starts_with('/')) { return Ok(p); }
+    // A pasta vem do OSC 7 (texto do servidor): vai como 1ª linha do stdin, nunca no texto do comando. Vazia = `~/<fallback>`.
+    let mut input = stdin_lines(&[cwd.unwrap_or_default()]).ok_or("INVALID_MESSAGE")?;
+    input.extend_from_slice(&data);
+    let cmd = format!("IFS= read -r d; if [ -n \"$d\" ]; then d=\"$d\"/{}; else d=\"$HOME\"/{}; fi; mkdir -p \"$d\" && cd \"$d\" && cat > {} && printf '%s/%s' \"$PWD\" {}",
+        sq(sub), sq(fallback), sq(&name), sq(&name));
+    if let Some(p) = exec(&cmd, input.clone()).filter(|p| p.starts_with('/')) { return Ok(p); }
     // Servidor Windows (OpenSSH com PowerShell como shell): o comando sh falha; grava pelo PowerShell.
-    exec(&ps_put(cwd, sub, fallback, &name), data)
+    exec(&ps_put(sub, fallback, &name), input)
         .map(|p| p.trim().to_owned()).filter(|p| p.as_bytes().get(1) == Some(&b':')).ok_or_else(|| "SCP_FAILED".into())
 }
 
@@ -183,10 +186,13 @@ pub fn pq(s: &str) -> String {
     o + "'"
 }
 
-/// Versão PowerShell de [`put`]: stdin binário em `<cwd>/<sub>` ou `$HOME/<fallback>`; escreve o caminho absoluto.
-fn ps_put(cwd: Option<&str>, sub: &str, fallback: &str, name: &str) -> String {
-    let dir = match cwd { Some(d) => format!("Join-Path {} {}", pq(d), pq(sub)), None => format!("Join-Path $HOME {}", pq(fallback)) };
-    format!("$d=({dir}); New-Item -ItemType Directory -Force -Path $d | Out-Null; $p=Join-Path $d {}; $f=[IO.File]::Create($p); [Console]::OpenStandardInput().CopyTo($f); $f.Close(); [Console]::Out.Write($p)", pq(name))
+/// Versão PowerShell de [`put`]: 1ª linha do stdin = pasta (vazia = `$HOME/<fallback>`), o resto vai binário para `<pasta>/<sub>/<name>`.
+/// Lê a linha byte a byte: um `StreamReader` guardaria em buffer parte do arquivo.
+fn ps_put(sub: &str, fallback: &str, name: &str) -> String {
+    format!("$s=[Console]::OpenStandardInput(); $b=New-Object IO.MemoryStream; while(($c=$s.ReadByte()) -ne 10){{ if($c -lt 0){{ exit 1 }}; $b.WriteByte($c) }}; \
+$d=[Text.Encoding]::UTF8.GetString($b.ToArray()).TrimEnd([char]13); $d=$(if($d){{ Join-Path $d {} }}else{{ Join-Path $HOME {} }}); \
+New-Item -ItemType Directory -Force -Path $d | Out-Null; $p=Join-Path $d {}; $f=[IO.File]::Create($p); $s.CopyTo($f); $f.Close(); [Console]::Out.Write($p)",
+        pq(sub), pq(fallback), pq(name))
 }
 
 /// Branch e pendências da pasta remota (`{branch, dirty}`); `null` fora de repositório ou sem acesso.
@@ -237,23 +243,27 @@ mod tests {
     fn put_cai_no_powershell_quando_sh_falha() {
         let calls = std::cell::RefCell::new(Vec::new());
         // Servidor Windows falso: sh falha, PowerShell grava e devolve caminho com unidade.
-        let r = put_via(|cmd, d| { calls.borrow_mut().push((cmd.to_owned(), d)); cmd.starts_with("$d=(").then(|| "C:\\u\\screenshots\\a.png\r\n".into()) },
-            Some(r"C:\u"), "screenshots", "Pictures", "a.png", b"img".to_vec());
+        // Pasta hostil do OSC 7: nunca aparece no texto do comando, só na 1ª linha do stdin.
+        let evil = "C:\\u&calc&’;x‘";
+        let r = put_via(|cmd, d| { calls.borrow_mut().push((cmd.to_owned(), d)); cmd.starts_with("$s=").then(|| "C:\\u\\screenshots\\a.png\r\n".into()) },
+            Some(evil), "screenshots", "Pictures", "a.png", b"img".to_vec());
         assert_eq!(r.as_deref(), Ok(r"C:\u\screenshots\a.png"));
         let c = calls.borrow();
         assert_eq!(c.len(), 2);
-        assert!(c[0].0.starts_with("d=") && c[1].0.starts_with(r"$d=(Join-Path 'C:\u' 'screenshots');"));
-        assert!(c.iter().all(|(_, d)| d == b"img"));
+        assert!(c[0].0.starts_with("IFS= read -r d;") && c[1].0.starts_with("$s="));
+        assert!(c.iter().all(|(cmd, d)| !cmd.contains("calc") && *d == [format!("{evil}\n").as_bytes(), b"img"].concat()));
+        // Sem cwd: linha vazia; quebra de linha na pasta é recusada antes de rodar.
+        assert_eq!(put_via(|_, d| { assert_eq!(d, b"\nx"); Some("/h/f/a.png".into()) }, None, "s", "f", "a.png", b"x".to_vec()).as_deref(), Ok("/h/f/a.png"));
+        assert_eq!(put_via(|_, _| unreachable!(), Some("a\nb"), "s", "f", "a.png", vec![]), Err("INVALID_MESSAGE".into()));
         // Nenhum dos dois devolve caminho válido: SCP_FAILED.
         assert_eq!(put_via(|_, _| Some("lixo".into()), None, "s", "f", "a.png", vec![]), Err("SCP_FAILED".into()));
     }
 
     #[test]
-    fn ps_put_cita_pasta_e_nome() {
-        let c = ps_put(Some("C:\\o'k"), "screenshots", "Pictures/Screenshots", "a'b.png");
-        assert!(c.starts_with("$d=(Join-Path 'C:\\o''k' 'screenshots');"));
+    fn ps_put_cita_sub_e_nome() {
+        let c = ps_put("screenshots", "Pictures/Screenshots", "a'b.png");
+        assert!(c.contains("Join-Path $d 'screenshots'") && c.contains("Join-Path $HOME 'Pictures/Screenshots'"));
         assert!(c.contains("Join-Path $d 'a''b.png';"));
-        assert!(ps_put(None, "s", "Downloads/archives", "x.png").starts_with("$d=(Join-Path $HOME 'Downloads/archives');"));
     }
 
     #[test]
