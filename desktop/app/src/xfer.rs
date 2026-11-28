@@ -393,14 +393,29 @@ pub fn xfer_list(app: AppHandle, tab: Tab, path: Option<String>) -> R<Value> {
     }
 }
 
-/// Cria a pasta `path`. live-cmd: o C4 não tem `mkdir` ainda (`UNSUPPORTED`).
+/// Cria a pasta `path`. live-cmd: `fs_mkdir` (host sem a cap: `UNSUPPORTED`).
 #[tauri::command(async)]
 pub fn xfer_mkdir(app: AppHandle, tab: Tab, path: String) -> R<()> {
     match back(&app, &tab)? {
         Back::Local => fs::create_dir(&path).map_err(io),
         Back::Ssh(s) => match Fs::ssh(s)? { Fs::Sftp(mut f, _) => f.mkdir(&path), Fs::Local => unreachable!() },
+        Back::Live(c, _) if c.caps().iter().any(|x| x == "fs_mkdir") => c.file_request(json!({"type":"fs_mkdir","path":path})).map(|_| ()),
         Back::Live(..) => Err("UNSUPPORTED".into()),
     }
+}
+
+/// Envio live-cmd com retomada: queda de conexão retoma o mesmo `fid` (o host só guarda chunks de SHA conferido);
+/// origem alterada entre tentativas reprova no SHA final e recomeça do zero uma vez.
+fn live_up(c: &Client, src: &Path, dir: Option<&str>, sid: Option<&str>, z: bool, prog: live_cmd_echo::Prog) -> R<Option<String>> {
+    let (mut fid, mut resume, mut fresh) = (Client::new_fid()?, false, false);
+    for _ in 0..4 {
+        match c.upload_stream(&fid, resume, z, src, dir, sid, None, prog.clone()) {
+            Err(e) if e == "NOT_CONNECTED" || e == "EXPIRED" => resume = true,
+            Err(e) if (e == "HASH_MISMATCH" || resume && e == "NOT_FOUND") && !fresh => { (fid, resume, fresh) = (Client::new_fid()?, false, true) }
+            r => return r,
+        }
+    }
+    Err("NOT_CONNECTED".into())
 }
 
 /// Envia `src` deste PC (arquivo ou pasta) para `dir` da aba (`None` = pasta inicial). Devolve o `job`.
@@ -425,7 +440,9 @@ pub fn xfer_upload(app: AppHandle, tab: Tab, src: String, dir: Option<String>) -
             // Pasta para live-cmd chega como `nome.zip`: o host ainda não extrai (follow-up do plano).
             Back::Live(c, sid) => {
                 let zp = if sp.is_dir() { let z = tmp_zip(&ev.job, &name)?; zip_dir(&sp, &z, &ev.cancel)?; Some(z) } else { None };
-                let r = c.upload_stream(&Client::new_fid()?, false, zp.as_deref().unwrap_or(&sp), dir.as_deref(), sid.as_deref(), None, ev.arc());
+                let size = fs::metadata(&sp).map_or(0, |m| m.len());
+                let z = zp.is_none() && ssh_c(size, &name, &t) && c.caps().iter().any(|x| x == "zstd");
+                let r = live_up(&c, zp.as_deref().unwrap_or(&sp), dir.as_deref(), sid.as_deref(), z, ev.arc());
                 if let Some(z) = zp { let _ = fs::remove_dir_all(z.parent().unwrap()); }
                 r.map(Option::unwrap_or_default)
             }
@@ -456,7 +473,9 @@ pub fn xfer_download(app: AppHandle, tab: Tab, path: String, dir: Option<String>
             Back::Live(c, _) => {
                 let mut l = Fs::Local;
                 let part = l.join(&dir, &format!(".{name}.lcpart"));
-                if let Err(e) = c.download(&path, Path::new(&part), ev.arc()) { if e == "CANCELED" { l.remove(&part) } return Err(e) }
+                // ponytail: o tamanho só chega no init; zstd no download vai só pelo tipo do arquivo.
+                let z = compressible(&name) && c.caps().iter().any(|x| x == "zstd");
+                if let Err(e) = c.download(&path, Path::new(&part), z, ev.arc()) { if e == "CANCELED" { l.remove(&part) } return Err(e) }
                 let fin = l.free(&dir, &name)?;
                 l.publish(&part, &fin)?;
                 Ok(fin)
