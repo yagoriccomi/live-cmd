@@ -1,5 +1,5 @@
 // 033: árvore de arquivos lateral (Ctrl+Shift+E). Parte pura no topo (testada em tree.test.js), DOM embaixo.
-const BAD_NAME = /[\x00-\x1f\x7f]/; // quebra de linha e controle: nunca vão para o terminal
+const BAD_NAME = /[\x00-\x1f\x7f-\x9f]/; // quebra de linha e controle (C0, DEL, C1 como CSI U+009B): nunca vão para o terminal
 const sepOf = (p) => (/^[A-Za-z]:/.test(p) || p.includes("\\") ? "\\" : "/");
 const joinPath = (dir, name) => { const s = sepOf(dir); return dir.replace(/[\\/]+$/, "") + s + name; };
 /** `@caminho` para o arquivo `file`: relativo à `cwd` quando dentro dela, senão absoluto; aspas com espaço. null se o nome for inválido. */

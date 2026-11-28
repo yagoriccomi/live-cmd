@@ -202,8 +202,9 @@ fn win(p: &str) -> String { let b = p.as_bytes(); if b.len() > 2 && b[0] == b'/'
 fn remote_sha(s: &settings::SshServer, p: &str) -> Option<[u8; 32]> {
     // ponytail: 1 h de teto para o hash remoto; arquivos de centenas de GiB em disco lento podem passar disso.
     let t = Duration::from_secs(3600);
-    let sh = ssh::exec(s, &format!("sha256sum -- {0} 2>/dev/null || shasum -a 256 -- {0}", ssh::sq(p)), t).and_then(|o| hex64(&o));
-    sh.or_else(|| ssh::exec(s, &format!("(Get-FileHash -LiteralPath {} -Algorithm SHA256).Hash", ssh::pq(&win(p))), t).and_then(|o| hex64(&o)))
+    // Comando fixo, caminho pelo stdin: nome com `&`, aspas ou `’` nunca vira comando no sh, cmd.exe ou PowerShell.
+    let sh = ssh::exec_in(s, r#"IFS= read -r p; sha256sum -- "$p" 2>/dev/null || shasum -a 256 -- "$p""#, ssh::stdin_lines(&[p]), t).and_then(|o| hex64(&o));
+    sh.or_else(|| ssh::exec_in(s, &format!("{}(Get-FileHash -LiteralPath $i.ReadLine() -Algorithm SHA256).Hash", ssh::PS_STDIN), ssh::stdin_lines(&[&win(p)]), t).and_then(|o| hex64(&o)))
 }
 
 /// Copia `size` bytes bloco a bloco; bloco inteiro que já está no parcial (`have` bytes) com o mesmo SHA não é regravado.
@@ -289,10 +290,11 @@ fn extract(dst: &mut Fs, zp: &str, dir: &str, name: &str) -> R<String> {
         // O ZIP foi montado aqui a partir da pasta local (sem `../`); unzip, tar e Expand-Archive também recusam escapar.
         Fs::Sftp(_, s) => {
             let t = Duration::from_secs(3600);
-            let sh = format!("rm -rf {1} && mkdir {1} && (unzip -q {0} -d {1} || tar -xf {0} -C {1}) >/dev/null 2>&1 && echo ok", ssh::sq(zp), ssh::sq(&tmp));
-            let ps = format!("$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath {} -DestinationPath {}; 'ok'", ssh::pq(&win(zp)), ssh::pq(&win(&tmp)));
+            // Comandos fixos; ZIP e pasta chegam pelo stdin (ver `remote_sha`).
+            let sh = r#"IFS= read -r z; IFS= read -r d; rm -rf -- "$d" && mkdir -- "$d" && (unzip -q "$z" -d "$d" || tar -xf "$z" -C "$d") >/dev/null 2>&1 && echo ok"#;
+            let ps = format!("$ErrorActionPreference='Stop'; {}$z=$i.ReadLine(); $d=$i.ReadLine(); Expand-Archive -LiteralPath $z -DestinationPath $d; 'ok'", ssh::PS_STDIN);
             let ok = |o: Option<String>| o.is_some_and(|o| o.trim() == "ok");
-            if ok(ssh::exec(s, &sh, t)) || ok(ssh::exec(s, &ps, t)) { Ok(()) } else { Err("NO_UNZIP".into()) }
+            if ok(ssh::exec_in(s, sh, ssh::stdin_lines(&[zp, &tmp]), t)) || ok(ssh::exec_in(s, &ps, ssh::stdin_lines(&[&win(zp), &win(&tmp)]), t)) { Ok(()) } else { Err("NO_UNZIP".into()) }
         }
     };
     dst.remove(zp);

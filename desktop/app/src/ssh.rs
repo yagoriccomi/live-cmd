@@ -115,6 +115,15 @@ pub fn server_for(app: &AppHandle, t: &Value) -> Result<settings::SshServer, Str
 /// Texto entre aspas simples do sh remoto (`'` vira `'\''`).
 pub fn sq(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
 
+/// Caminhos remotos como linhas para o stdin de um comando fixo: o nome nunca passa pelo shell (sh, cmd.exe ou PowerShell).
+/// `None` se algum tiver quebra de linha.
+pub fn stdin_lines(paths: &[&str]) -> Option<Vec<u8>> {
+    if paths.iter().any(|p| p.contains(['\n', '\r'])) { return None }
+    Some(paths.iter().map(|p| format!("{p}\n")).collect::<String>().into_bytes())
+}
+/// PowerShell: `$i` lê o stdin em UTF-8 (o `[Console]::In` usaria a página de código do console).
+pub const PS_STDIN: &str = "$i=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object Text.UTF8Encoding $false));";
+
 /// Roda `cmd` no sh do servidor sem PTY. `BatchMode`: só chave/agente; `timeout` mata o ssh.exe.
 // ponytail: uma conexão ssh por consulta (git/CPU a cada 15/3 s); OpenSSH do Windows não tem ControlMaster.
 pub fn exec(s: &settings::SshServer, cmd: &str, timeout: Duration) -> Option<String> { exec_in(s, cmd, None, timeout) }
@@ -167,8 +176,12 @@ fn put_via(exec: impl Fn(&str, Vec<u8>) -> Option<String>, cwd: Option<&str>, su
         .map(|p| p.trim().to_owned()).filter(|p| p.as_bytes().get(1) == Some(&b':')).ok_or_else(|| "SCP_FAILED".into())
 }
 
-/// Texto entre aspas simples do PowerShell (`'` vira `''`).
-pub fn pq(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+/// Texto entre aspas simples do PowerShell: `'` e as aspas tipográficas ‘ ’ ‚ ‛ (que o PowerShell também fecha) são dobradas.
+pub fn pq(s: &str) -> String {
+    let mut o = String::from("'");
+    for c in s.chars() { if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') { o.push(c); } o.push(c); }
+    o + "'"
+}
 
 /// Versão PowerShell de [`put`]: stdin binário em `<cwd>/<sub>` ou `$HOME/<fallback>`; escreve o caminho absoluto.
 fn ps_put(cwd: Option<&str>, sub: &str, fallback: &str, name: &str) -> String {
@@ -180,7 +193,7 @@ fn ps_put(cwd: Option<&str>, sub: &str, fallback: &str, name: &str) -> String {
 #[tauri::command(async)]
 pub fn ssh_git(app: AppHandle, target: Value, cwd: String) -> Result<Value, String> {
     let s = server_for(&app, &target)?;
-    let Some(out) = exec(&s, &format!("git -C {} status --porcelain -b", sq(&cwd)), Duration::from_secs(3)) else { return Ok(Value::Null) };
+    let Some(out) = exec_in(&s, r#"IFS= read -r p; git -C "$p" status --porcelain -b"#, stdin_lines(&[&cwd]), Duration::from_secs(3)) else { return Ok(Value::Null) };
     Ok(parse_git(&out))
 }
 
@@ -269,6 +282,9 @@ Host c
     #[test]
     fn remoto_git_cpu_aspas() {
         assert_eq!(sq("/a b/it's"), r"'/a b/it'\''s'");
+        assert_eq!(pq("a’; x ‘b'"), "'a’’; x ‘‘b'''");
+        assert_eq!(stdin_lines(&["/a&b", "C:/x y"]).as_deref(), Some(&b"/a&b\nC:/x y\n"[..]));
+        assert_eq!(stdin_lines(&["a\nb"]), None);
         assert_eq!(parse_git("## main...origin/main [ahead 1]
  M a
 ?? b

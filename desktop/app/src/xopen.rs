@@ -8,14 +8,19 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Listener};
 use tauri_plugin_opener::OpenerExt;
 
-/// Extensões que executam algo ao abrir: nunca passam por `open_path`.
-const BLOCKED: &[&str] = &[
-    "exe", "bat", "cmd", "com", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "lnk", "scr", "hta",
-    "reg", "url", "sh", "pif", "cpl", "jar", "appx", "msix", "application", "gadget", "inf", "scf", "ws", "py", "pyw", "dll", "sys",
+/// Só estes tipos (documento, mídia, texto) passam por `open_path`; o resto só mostra a pasta.
+/// Lista de permitidos, não de bloqueados: tipo perigoso esquecido (msc, chm, xll…) nunca é aberto.
+const OPENABLE: &[&str] = &[
+    "txt", "log", "md", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini", "html", "htm", "css", "pdf",
+    "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "mp3", "wav", "ogg", "flac", "m4a",
+    "mp4", "mkv", "webm", "mov", "avi", "zip", "7z", "gz", "tar", "rar", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "rtf",
+    "rs", "ts", "tsx", "jsx", "c", "h", "cpp", "hpp", "go", "java", "kt", "cs", "rb", "php", "sql", "diff", "patch",
 ];
 
+/// `true` = não abrir. O Windows descarta `.` e espaço no fim e `:` abre stream alternativo: normaliza antes de olhar a extensão.
 pub fn blocked(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, e)| BLOCKED.contains(&e.to_ascii_lowercase().as_str()))
+    let n = name.trim_end_matches(['.', ' ']);
+    n.contains(':') || !n.rsplit_once('.').is_some_and(|(_, e)| OPENABLE.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Só letras, dígitos, `-`, `_` e `.` sem começar por `.`: nunca `..`, separador ou nome reservado vazio.
@@ -67,7 +72,9 @@ pub fn xfer_open_remote(app: AppHandle, tab: Value, path: String) -> Result<Valu
         });
     app.unlisten(id);
     let p = r?;
-    let opened = !blocked(&name);
+    // Confere também o nome gravado de fato (free_name e normalização do Windows podem mudá-lo).
+    let disk = std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let opened = !blocked(&name) && !blocked(&disk);
     if opened { app.opener().open_path(&p, None::<&str>).map_err(|_| "OPEN_FAILED")?; }
     Ok(json!({ "path": p, "opened": opened }))
 }
@@ -83,7 +90,8 @@ mod tests {
     #[test]
     fn bloqueia_executaveis() {
         for n in ["a.exe", "B.BAT", "x.cmd", "s.ps1", "v.vbs", "j.js", "m.msi", "l.lnk", "h.hta", "r.reg", "u.url", "run.sh", "a.tar.SCR"] { assert!(blocked(n), "{n}"); }
-        for n in ["index.html", "a.png", "notas.md", "sem_ext", "js", "x.json"] { assert!(!blocked(n), "{n}"); }
+        for n in ["evil.bat.", "evil.bat ", "evil.cmd::$DATA", "x.msc", "x.chm", "x.settingcontent-ms", "x.xll", "x.png.exe", "sem_ext", "js", "x.png:y.exe"] { assert!(blocked(n), "{n}"); }
+        for n in ["index.html", "a.png", "notas.md", "x.json", "A.PDF"] { assert!(!blocked(n), "{n}"); }
     }
 
     #[test]
