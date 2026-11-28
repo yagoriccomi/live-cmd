@@ -23,7 +23,7 @@ const BLOCK: usize = 1 << 20;
 
 /// Aba de origem do pedido: `ssh` não nulo = sessão SSH; senão `conn` local ou live-cmd remoto.
 #[derive(Deserialize)]
-pub struct Tab { conn: String, #[serde(default)] sid: Option<String>, #[serde(default)] ssh: Option<Value> }
+pub struct Tab { pub(crate) conn: String, #[serde(default)] pub(crate) sid: Option<String>, #[serde(default)] pub(crate) ssh: Option<Value> }
 
 enum Back { Local, Live(Arc<Client>, Option<String>), Ssh(settings::SshServer) }
 fn back(app: &AppHandle, t: &Tab) -> R<Back> {
@@ -287,7 +287,7 @@ impl Ev {
     fn arc(self: &Arc<Self>) -> live_cmd_echo::Prog { let e = self.clone(); Arc::new(move |d, t| e.prog(d, t)) }
 }
 /// Roda `f` numa thread e devolve o id do trabalho na hora; o fim sai no evento (`done`, `error` ou `canceled`).
-fn start(app: AppHandle, name: String, f: impl FnOnce(&Arc<Ev>) -> R<String> + Send + 'static) -> R<String> {
+fn start(app: AppHandle, name: String, rec: (String, bool, String), f: impl FnOnce(&Arc<Ev>) -> R<String> + Send + 'static) -> R<String> {
     let job: String = Client::new_fid()?.iter().map(|b| format!("{b:02x}")).collect();
     let cancel = Arc::new(AtomicBool::new(false));
     JOBS.lock().unwrap().insert(job.clone(), cancel.clone());
@@ -298,7 +298,11 @@ fn start(app: AppHandle, name: String, f: impl FnOnce(&Arc<Ev>) -> R<String> + S
         let r = f(&ev);
         JOBS.lock().unwrap().remove(&ev.job);
         match r {
-            Ok(p) => { let t = ev.seen.lock().unwrap().1; *ev.seen.lock().unwrap() = (t, t); ev.send("done", Some(&p), None) }
+            Ok(p) => {
+                let t = ev.seen.lock().unwrap().1; *ev.seen.lock().unwrap() = (t, t);
+                crate::xhist::record(&ev.app, &rec.0, rec.1, &rec.2, &p, t);
+                ev.send("done", Some(&p), None)
+            }
             Err(e) if e == "CANCELED" => ev.send("canceled", None, None),
             Err(e) => ev.send("error", None, Some(&e)),
         }
@@ -348,9 +352,10 @@ pub fn xfer_mkdir(app: AppHandle, tab: Tab, path: String) -> R<()> {
 #[tauri::command]
 pub fn xfer_upload(app: AppHandle, tab: Tab, src: String, dir: Option<String>) -> R<String> {
     let b = back(&app, &tab)?;
+    let rec = (crate::xhist::host_key(&tab), true, src.clone());
     let sp = PathBuf::from(src);
     let name = sp.file_name().ok_or("INVALID_MESSAGE")?.to_string_lossy().into_owned();
-    start(app, name.clone(), move |ev| {
+    start(app, name.clone(), rec, move |ev| {
         let prog = |d, t| ev.prog(d, t);
         match b {
             Back::Local => put(&sp, &mut Fs::Local, &dir.unwrap_or_else(|| home().to_string_lossy().into()), &ev.job, &ev.cancel, &prog),
@@ -376,7 +381,8 @@ pub fn xfer_download(app: AppHandle, tab: Tab, path: String, dir: Option<String>
     let b = back(&app, &tab)?;
     let dir = dir.unwrap_or_else(|| home().join("Downloads").to_string_lossy().into());
     let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).ok_or("INVALID_MESSAGE")?.to_owned();
-    start(app, name.clone(), move |ev| {
+    let rec = (crate::xhist::host_key(&tab), false, path.clone());
+    start(app, name.clone(), rec, move |ev| {
         let prog = |d, t| ev.prog(d, t);
         match b {
             Back::Local => put(Path::new(&path), &mut Fs::Local, &dir, &ev.job, &ev.cancel, &prog),
