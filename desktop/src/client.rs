@@ -38,9 +38,9 @@ type Done<T> = smpsc::Sender<std::result::Result<T, String>>;
 /// Trabalho no `file-channel` (C4): pedido de controle, envio ou recebimento, cada um na sua tarefa.
 enum FileJob { Ctl(Value, Done<Value>), Up(Upload), Down(Download) }
 /// Envio (C4 §4) lido do disco chunk a chunk; `resume` = `file_resume` do mesmo `fid` em vez do init.
-struct Upload { fid: [u8; 16], init: Value, path: std::path::PathBuf, resume: bool, prog: Prog, done: Done<Option<String>> }
+struct Upload { fid: [u8; 16], init: Value, path: std::path::PathBuf, resume: bool, zstd: bool, prog: Prog, done: Done<Option<String>> }
 /// Recebimento (C4 §5) para `dst`, continuando dos chunks inteiros que `dst` já tem.
-struct Download { path: String, dst: std::path::PathBuf, prog: Prog, done: Done<()> }
+struct Download { path: String, dst: std::path::PathBuf, zstd: bool, prog: Prog, done: Done<()> }
 enum Wire { Local { conn: ConnId, pk: Pk, _reg: Reg }, Remote(mpsc::UnboundedSender<Outbound>), Pipe(ipc::PipeLink) }
 struct Shared {
     on: OnEvent,
@@ -195,28 +195,36 @@ impl Client {
 
     /// Envia `path` deste PC para `target_dir` do host (`None` = pasta padrão do host). Bloqueia até `file_complete`; devolve o caminho gravado (host antigo: `None`).
     pub fn upload(&self, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>) -> std::result::Result<Option<String>, String> {
-        self.upload_stream(&Self::new_fid()?, false, path, target_dir, session_id, kind, Arc::new(|_, _| true))
+        self.upload_stream(&Self::new_fid()?, false, false, path, target_dir, session_id, kind, Arc::new(|_, _| true))
     }
     pub fn new_fid() -> std::result::Result<[u8; 16], String> { auth::uuid_bytes(&uuid_v4()?).ok_or_else(|| "IO_ERROR".into()) }
+    /// Capacidades do host (`caps_ok`); host antigo ou erro = vazio.
+    pub fn caps(&self) -> Vec<String> {
+        self.request(json!({"type":"session_attach","session_id":crate::extras::CAPS_PROBE,"from_offset":null})).ok()
+            .and_then(|v| serde_json::from_value(v["caps"].clone()).ok()).unwrap_or_default()
+    }
     /// Envio em streaming: SHA numa passada prévia, depois só os chunks que o host pede. Queda: chamar de novo com o mesmo `fid` e `resume = true`.
+    /// `zstd`: só com a cap `zstd` do host ([`Client::caps`]); o SHA continua o do arquivo original.
     #[allow(clippy::too_many_arguments)]
-    pub fn upload_stream(&self, fid: &[u8; 16], resume: bool, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>, prog: Prog) -> std::result::Result<Option<String>, String> {
+    pub fn upload_stream(&self, fid: &[u8; 16], resume: bool, zstd: bool, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>, prog: Prog) -> std::result::Result<Option<String>, String> {
         let filename = path.file_name().and_then(|n| n.to_str()).ok_or("INVALID_MESSAGE")?.to_owned();
         let init = if resume { Value::Null } else {
             let mut f = std::fs::File::open(path).map_err(|_| "IO_ERROR")?;
             let size = f.metadata().map_err(|_| "IO_ERROR")?.len();
             let sha = hash_read(&mut f).map_err(|_| "IO_ERROR")?;
-            json!({"type":"file_upload_init","file_id":proto::uuid_str(fid),"session_id":session_id,"filename":filename,"target_dir":target_dir,
-                "size_bytes":size.to_string(),"chunk_size":files::CHUNK,"total_chunks":files::total_chunks(size),"sha256":files::hex(&sha),"overwrite":false,"kind":kind})
+            let mut v = json!({"type":"file_upload_init","file_id":proto::uuid_str(fid),"session_id":session_id,"filename":filename,"target_dir":target_dir,
+                "size_bytes":size.to_string(),"chunk_size":files::CHUNK,"total_chunks":files::total_chunks(size),"sha256":files::hex(&sha),"overwrite":false,"kind":kind});
+            if zstd { v["encoding"] = "zstd".into(); }
+            v
         };
         let (done, wait) = smpsc::channel();
-        self.file_job(FileJob::Up(Upload { fid: *fid, init, path: path.to_owned(), resume, prog, done }))?;
+        self.file_job(FileJob::Up(Upload { fid: *fid, init, path: path.to_owned(), resume, zstd, prog, done }))?;
         wait.recv().map_err(|_| "NOT_CONNECTED")?
     }
     /// Baixa `path` do host para `dst` (continua do que `dst` já tem); confere SHA de cada chunk e do arquivo inteiro.
-    pub fn download(&self, path: &str, dst: &Path, prog: Prog) -> std::result::Result<(), String> {
+    pub fn download(&self, path: &str, dst: &Path, zstd: bool, prog: Prog) -> std::result::Result<(), String> {
         let (done, wait) = smpsc::channel();
-        self.file_job(FileJob::Down(Download { path: path.to_owned(), dst: dst.to_owned(), prog, done }))?;
+        self.file_job(FileJob::Down(Download { path: path.to_owned(), dst: dst.to_owned(), zstd, prog, done }))?;
         wait.recv().map_err(|_| "NOT_CONNECTED")?
     }
     /// Pedido de controle do `file-channel` (`fs_list`, ...) com resposta; `error` vira `Err(code)`.
@@ -560,7 +568,7 @@ async fn upload_one(ch: &mut Chan, u: &Upload) -> R2<Option<String>> {
             let (a, b) = (r[0].as_u64().ok_or("INVALID_MESSAGE")? as u32, r[1].as_u64().ok_or("INVALID_MESSAGE")? as u32);
             for i in a..b {
                 let c = read_chunk(&f, size, i)?;
-                for fr in files::frags(u.fid, i, &c) {
+                for fr in files::zfrags(u.fid, i, &c, u.zstd) {
                     // §7: pausa enquanto o buffer passa de 128 KiB (mesmo limite do teste de vazão no loopback).
                     while ch.fc.outstanding_bytes().await.map_err(e)? > (128 << 10) { tokio::time::sleep(Duration::from_millis(2)).await; }
                     ch.fc.send(fr[..].into()).await.map_err(e)?;
@@ -582,7 +590,9 @@ async fn download_one(ch: &mut Chan, d: &Download) -> R2<()> {
     use std::os::windows::fs::FileExt;
     let fid = proto::uuid_str(&Client::new_fid()?);
     ch.listen(&fid);
-    ch.send(json!({"type":"file_download_init","file_id":fid,"path":d.path}), true).await?;
+    let mut init = json!({"type":"file_download_init","file_id":fid,"path":d.path});
+    if d.zstd { init["encoding"] = "zstd".into(); }
+    ch.send(init, true).await?;
     let ok = ch.text().await?;
     let size: u64 = ok["size_bytes"].as_str().and_then(|s| s.parse().ok()).ok_or("INVALID_MESSAGE")?;
     let (total, sha) = (files::total_chunks(size) as u32, ok["sha256"].as_str().ok_or("INVALID_MESSAGE")?.to_owned());
@@ -603,13 +613,15 @@ async fn download_one(ch: &mut Chan, d: &Download) -> R2<()> {
                 continue
             }
             let fr = files::parse_frag(&m).map_err(|_| "INVALID_MESSAGE")?;
-            if !(a..b).contains(&fr.index) || fr.chunk_len != files::chunk_len(size, fr.index) { return Err("INVALID_MESSAGE".into()) }
+            let want = files::chunk_len(size, fr.index.min(total.saturating_sub(1)));
+            if !(a..b).contains(&fr.index) || fr.chunk_len != want && !(d.zstd && fr.chunk_len < want) { return Err("INVALID_MESSAGE".into()) }
             let c = part.entry(fr.index).or_default();
             if c.len() != fr.offset as usize { continue }
             c.extend_from_slice(&fr.data);
             if c.len() < fr.chunk_len as usize { continue }
-            if files::sha(c) != fr.sha { return Err("INTEGRITY".into()) }
-            f.seek_write(c, fr.index as u64 * files::CHUNK).map_err(|_| "IO_ERROR")?;
+            let c = files::unz(std::mem::take(c), want);
+            if files::sha(&c) != fr.sha { return Err("INTEGRITY".into()) }
+            f.seek_write(&c, fr.index as u64 * files::CHUNK).map_err(|_| "IO_ERROR")?;
             part.remove(&fr.index);
             left -= 1;
         }
