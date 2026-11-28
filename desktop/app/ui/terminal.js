@@ -687,6 +687,7 @@ function cardMenu(conn, s, name, b, cwd, git) {
     ["Copiar caminho", cwd && (() => copy(cwd)), "", "⧉"],
     ["Copiar nome da branch", git?.branch && (() => copy(git.branch)), "", "⎇"],
     ["Iniciar agente aqui", () => newAi(conn, cwd), "", "🤖"],
+    ["Arquivos…", () => invoke("xfer_window", { tab: { conn, sid: s.session_id, ssh: sshOf({ conn, sid: s.session_id }) ?? null } }).catch((e) => banner(`Explorador indisponível: ${msg(e)}`, "err")), "", "🗂"],
     "#Organizar",
     ["Mover para grupo…", () => { let n = 1; while (Object.values(L.group).includes("Grupo " + n)) n++; menu(b, [...groups.map((x) => [baseName(x) || x, () => move(x)]), ["Novo grupo", () => move("Grupo " + n)]]); }, "", "▤"],
     "#Perigo",
@@ -966,6 +967,7 @@ async function endSession(conn, s) {
   const label = s.label || "Terminal";
   if (!await ask(`Encerrar ${label}?`, "Programas rodando nele serão fechados.", "Encerrar sessão")) return;
   try { await invoke("term_close", { conn, sessionId: s.session_id }); } catch (e) { banner(msg(e), "err"); }
+  invoke("xfer_open_cleanup", { tab: xferTab({ conn, sid: s.session_id }) }).catch(() => {});
   refresh(conn);
 }
 
@@ -1073,7 +1075,7 @@ function exportOut(t, text) {
 }
 listen("term-exited", ({ payload }) => {
   const t = allRecs().find((t) => t.key === payload.key);
-  if (t) { t.exited = payload.code; if (t === target()) updateBanner(); paintSplit(); }
+  if (t) { t.exited = payload.code; if (t === target()) updateBanner(); paintSplit(); invoke("xfer_open_cleanup", { tab: xferTab(t) }).catch(() => {}); } // 034: cópias temporárias da aba
   // Encerrar o terminal fecha a guia dele (#31); no dividido, só o painel.
   const host = tabs.find((x) => x.key === payload.key || x.split?.key === payload.key);
   if (host) {
@@ -1559,7 +1561,16 @@ for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("click", (e)
   if (!link) return;
   e.preventDefault();
   const op = window.__TAURI__.opener;
-  (/^https?:/.test(link) ? op.openUrl(link) : op.revealItemInDir(link)).catch(() => banner(msg("NOT_FOUND"), "err"));
+  if (/^https?:/.test(link)) return op.openUrl(link).catch(() => banner(msg("NOT_FOUND"), "err"));
+  const t = target();
+  if (!t || t.conn === LOCAL && !sshOf(t)) return op.revealItemInDir(link).catch(() => banner(msg("NOT_FOUND"), "err"));
+  // 034: remoto baixa para %TEMP%/live-cmd/<host>/<aba> e abre; executável/script só mostra a pasta.
+  banner(`Baixando ${link}…`);
+  invoke("xfer_open_remote", { tab: xferTab(t), path: link }).then((r) => {
+    if (r.opened) return banner("");
+    banner("Arquivo executável não abre direto: mostrando a pasta.", "warn");
+    return op.revealItemInDir(r.path);
+  }).catch((e) => banner(e === "NOT_FOUND" ? `Não existe no servidor: ${link}` : String(e).includes("NO_SFTP") ? NO_SFTP_HELP : `Não abriu ${link}: ${msg(e)}`, "err"));
 });
 for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("mousemove", (e) => scr.classList.toggle("ctrl", e.ctrlKey));
 
@@ -1574,29 +1585,69 @@ window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(async ({ payload })
     if (over >= 0) setFocusPane(over, false);
   }
   const t = target();
-  const ssh = sshOf(t);
-  if (ssh) {
-    // SSH: grava no servidor (<pasta>/archives ou ~/Downloads/archives) e cola os caminhos remotos.
-    const out = [];
-    for (const [i, path] of payload.paths.entries()) {
-      const name = path.split(/[\\/]/).pop();
-      banner(`Enviando ${name} ao servidor (${i + 1}/${payload.paths.length})…`);
-      try { out.push(await invoke("term_upload", { conn: t.conn, path, sessionId: t.sid, ssh, cwd: dropCwds[t.key] ?? null })); }
-      catch (e) { return banner(`Falha ao enviar ${name}: ${msg(e)}`, "err"); }
-    }
-    send(out.map((p) => `"${p}"`).join(" "), t);
-    banner(`${out.length} arquivo(s) enviado(s) ao servidor.`);
-    return pane().focus();
-  }
-  if (!t || t.conn === LOCAL) { send(payload.paths.map((p) => `"${p}"`).join(" "), t); pane().focus(); return; }
-  for (const [i, path] of payload.paths.entries()) {
-    const name = path.split(/[\\/]/).pop();
-    banner(`Enviando ${name} (${i + 1}/${payload.paths.length})…`);
-    try { await invoke("term_upload", { conn: t.conn, path, sessionId: t.sid }); }
-    catch (e) { return banner(`Falha ao enviar ${name}: ${msg(e)}`, "err"); }
-  }
-  banner(`${payload.paths.length} arquivo(s) enviado(s) para ${dropCwds[t.key] ? dropCwds[t.key].replace(/[\\/]+$/, "") + "\\archives" : "Downloads\\archives no outro PC"}.`);
+  if (t) await dropSend(t, payload.paths);
 });
+
+// 030: soltar envia pela fila do xfer para `<pasta atual>/archives`; sem pasta atual, a pessoa escolhe. Nunca presume destino.
+const NO_SFTP_HELP = "Este servidor SSH não tem SFTP, nada foi enviado. Linux: ative a linha \"Subsystem sftp\" em /etc/ssh/sshd_config e reinicie o sshd. Windows (OpenSSH): adicione \"Subsystem sftp sftp-server.exe\" em C:\\ProgramData\\ssh\\sshd_config e reinicie o serviço sshd (Restart-Service sshd).";
+const xferTab = (t) => ({ conn: t.conn, sid: t.sid ?? null, ssh: sshOf(t) ?? null });
+const joinDir = (d, n) => { const sep = d.startsWith("/") ? "/" : "\\"; return d.replace(/[\\/]+$/, "") + sep + n; };
+const xferJobs = {};
+listen("xfer", ({ payload: j }) => { const f = xferJobs[j.job]; if (f) f(j); });
+/** Um envio na fila: banner com progresso e Cancelar; resolve com o caminho final ou rejeita com o código de erro. */
+function xferWait(job, name) {
+  return new Promise((ok, no) => {
+    xferJobs[job] = (j) => {
+      if (j.state === "done") { delete xferJobs[job]; ok(j.final_path); }
+      else if (j.state === "error" || j.state === "canceled") { delete xferJobs[job]; no(j.state === "canceled" ? "CANCELED" : j.error); }
+      else banner(`Enviando ${name}… ${j.total ? Math.floor(100 * j.done / j.total) : 0}%`, "", [["Cancelar", () => invoke("xfer_cancel", { job })]]);
+    };
+  });
+}
+async function dropSend(t, paths) {
+  const tab = xferTab(t);
+  let base = dropCwds[t.key];
+  try { if (!base) base = await pickDir(tab); } catch (e) { return banner(String(e).includes("NO_SFTP") ? NO_SFTP_HELP : msg(e), "err"); }
+  if (!base) return banner("Envio cancelado: nada foi enviado.");
+  const dir = joinDir(base, "archives");
+  try {
+    const at = await invoke("xfer_list", { tab, path: base });
+    if (!at.entries.some((e) => e.dir && e.name === "archives")) await invoke("xfer_mkdir", { tab, path: dir }).catch((e) => { if (e !== "UNSUPPORTED") throw e; });
+  } catch (e) { return banner(String(e).includes("NO_SFTP") ? NO_SFTP_HELP : `Falha ao preparar ${dir}: ${msg(e)}`, "err"); }
+  const out = [];
+  for (const path of paths) {
+    const name = path.split(/[\\/]/).pop();
+    banner(`Enviando ${name}…`);
+    try { out.push(await xferWait(await invoke("xfer_upload", { tab, src: path, dir }), name)); }
+    catch (e) { return banner(e === "CANCELED" ? `Envio de ${name} cancelado.` : String(e).includes("NO_SFTP") ? NO_SFTP_HELP : `Falha ao enviar ${name}: ${msg(e)}`, e === "CANCELED" ? "" : "err"); }
+  }
+  send(out.map((p) => `"${p}"`).join(" "), t);
+  banner(out.length === 1 ? `Enviado: ${out[0]}` : `${out.length} itens enviados para ${dir}.`);
+  pane().focus();
+}
+/** Seletor simples de pasta (xfer_list); resolve com o caminho escolhido ou null. */
+function pickDir(tab) {
+  return new Promise((done, fail) => {
+    const sc = $("pick-scrim"), ul = $("pick-l"), opener = document.activeElement;
+    let cur = null;
+    const end = (v) => { sc.hidden = true; opener?.focus(); done(v); };
+    const go = async (p) => {
+      let r;
+      try { r = await invoke("xfer_list", { tab, path: p }); } catch (e) { if (cur === null) { sc.hidden = true; return fail(e); } return banner(msg(e), "err"); }
+      cur = r.path; $("pick-p").textContent = cur;
+      ul.replaceChildren(...[{ name: "..", dir: true }, ...r.entries.filter((e) => e.dir).sort((a, b) => a.name.localeCompare(b.name))].map((e) => {
+        const b = el("button", "tree-item dir", "📁 " + e.name); b.type = "button";
+        b.onclick = () => go(e.name === ".." ? cur.replace(/[\\/][^\\/]*[\\/]?$/, "") || "/" : joinDir(cur, e.name));
+        return el("li", null, b);
+      }));
+      if (sc.hidden) { sc.hidden = false; $("pick-cancel").focus(); }
+    };
+    $("pick-ok").onclick = () => end(cur);
+    $("pick-cancel").onclick = () => end(null);
+    trap($("pick"), () => end(null));
+    go(null);
+  });
+}
 
 // Ajuda (F1).
 const KEYS = [["Ctrl+C", "Copiar seleção (sem seleção: interrompe, ^C)"], ["Ctrl+V / Ctrl+Shift+V", "Colar"], ["Ctrl+Shift+C", "Copiar seleção"],

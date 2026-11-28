@@ -424,6 +424,14 @@
     <div class="actions"><button type="button" id="ssh-cancel">Cancelar</button><button type="button" class="btn-primary" id="ssh-ok">Salvar</button></div>
   </dialog>
 </div>
+<div class="dialog-scrim" id="pick-scrim" hidden>
+  <dialog open aria-modal="true" aria-labelledby="pick-t" id="pick">
+    <h3 id="pick-t">Pasta do projeto no servidor</h3>
+    <p class="small">Os arquivos vão para <code>archives</code> dentro dela. <span id="pick-p" class="mono"></span></p>
+    <ul id="pick-l" class="tree-list" style="max-height:50vh;overflow:auto;list-style:none;padding:0"></ul>
+    <div class="actions"><button type="button" id="pick-cancel">Cancelar</button><button type="button" id="pick-ok">Usar esta pasta</button></div>
+  </dialog>
+</div>
 <div class="dialog-scrim" id="ask-scrim" hidden>
   <dialog open aria-modal="true" aria-labelledby="ask-t" aria-describedby="ask-d" id="ask">
     <h3 id="ask-t"></h3>
