@@ -1570,7 +1570,7 @@ for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("click", (e)
     if (r.opened) return banner("");
     banner("Arquivo executável não abre direto: mostrando a pasta.", "warn");
     return op.revealItemInDir(r.path);
-  }).catch((e) => banner(e === "NOT_FOUND" ? `Não existe no servidor: ${link}` : String(e).includes("NO_SFTP") ? NO_SFTP_HELP : `Não abriu ${link}: ${msg(e)}`, "err"));
+  }).catch((e) => banner(e === "NOT_FOUND" ? `Não existe no servidor: ${link}` : String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : `Não abriu ${link}: ${msg(e)}`, "err"));
 });
 for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("mousemove", (e) => scr.classList.toggle("ctrl", e.ctrlKey));
 
@@ -1589,7 +1589,6 @@ window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(async ({ payload })
 });
 
 // 030: soltar envia pela fila do xfer para `<pasta atual>/archives`; sem pasta atual, a pessoa escolhe. Nunca presume destino.
-const NO_SFTP_HELP = "Este servidor SSH não tem SFTP, nada foi enviado. Linux: ative a linha \"Subsystem sftp\" em /etc/ssh/sshd_config e reinicie o sshd. Windows (OpenSSH): adicione \"Subsystem sftp sftp-server.exe\" em C:\\ProgramData\\ssh\\sshd_config e reinicie o serviço sshd (Restart-Service sshd).";
 const xferTab = (t) => ({ conn: t.conn, sid: t.sid ?? null, ssh: sshOf(t) ?? null });
 const joinDir = (d, n) => { const sep = d.startsWith("/") ? "/" : "\\"; return d.replace(/[\\/]+$/, "") + sep + n; };
 const xferJobs = {};
@@ -1607,19 +1606,19 @@ function xferWait(job, name) {
 async function dropSend(t, paths) {
   const tab = xferTab(t);
   let base = dropCwds[t.key];
-  try { if (!base) base = await pickDir(tab); } catch (e) { return banner(String(e).includes("NO_SFTP") ? NO_SFTP_HELP : msg(e), "err"); }
+  try { if (!base) base = await pickDir(tab); } catch (e) { return banner(String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : msg(e), "err"); }
   if (!base) return banner("Envio cancelado: nada foi enviado.");
   const dir = joinDir(base, "archives");
   try {
     const at = await invoke("xfer_list", { tab, path: base });
     if (!at.entries.some((e) => e.dir && e.name === "archives")) await invoke("xfer_mkdir", { tab, path: dir }).catch((e) => { if (e !== "UNSUPPORTED") throw e; });
-  } catch (e) { return banner(String(e).includes("NO_SFTP") ? NO_SFTP_HELP : `Falha ao preparar ${dir}: ${msg(e)}`, "err"); }
+  } catch (e) { return banner(String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : `Falha ao preparar ${dir}: ${msg(e)}`, "err"); }
   const out = [];
   for (const path of paths) {
     const name = path.split(/[\\/]/).pop();
     banner(`Enviando ${name}…`);
     try { out.push(await xferWait(await invoke("xfer_upload", { tab, src: path, dir }), name)); }
-    catch (e) { return banner(e === "CANCELED" ? `Envio de ${name} cancelado.` : String(e).includes("NO_SFTP") ? NO_SFTP_HELP : `Falha ao enviar ${name}: ${msg(e)}`, e === "CANCELED" ? "" : "err"); }
+    catch (e) { return banner(e === "CANCELED" ? `Envio de ${name} cancelado.` : String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : `Falha ao enviar ${name}: ${msg(e)}`, e === "CANCELED" ? "" : "err"); }
   }
   send(out.map((p) => `"${p}"`).join(" "), t);
   banner(out.length === 1 ? `Enviado: ${out[0]}` : `${out.length} itens enviados para ${dir}.`);
