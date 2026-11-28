@@ -18,8 +18,54 @@ use crate::sftp::{self, Sftp};
 use crate::{settings, ssh, term};
 
 type R<T> = Result<T, String>;
-/// Bloco de cópia e de comparação na retomada. ponytail: fixo; F4 escolhe por faixa de tamanho (já é parâmetro de `copy`).
+/// Bloco de cópia e de comparação na retomada (faixas pequena e média).
 const BLOCK: usize = 1 << 20;
+/// Bloco da faixa grande.
+const BIG_BLOCK: usize = 8 << 20;
+
+/// Limites das faixas (032), em `<data_dir>/xfer-tiers.json`. `rate_kbps` 0 = sem limite.
+#[derive(serde::Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Tiers { pub small_mb: u64, pub medium_mb: u64, pub rate_kbps: u64 }
+impl Default for Tiers { fn default() -> Self { Tiers { small_mb: 10, medium_mb: 1024, rate_kbps: 0 } } }
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Tier { Small, Medium, Large }
+/// Faixa de um arquivo de `size` bytes.
+pub fn tier(size: u64, t: &Tiers) -> Tier {
+    if size <= t.small_mb << 20 { Tier::Small } else if size <= t.medium_mb << 20 { Tier::Medium } else { Tier::Large }
+}
+/// Como copiar: bloco, retomada por bloco e limite em bytes/s (0 = livre).
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Plan { pub block: usize, pub resume: bool, pub rate: u64 }
+impl Plan {
+    fn of(block: usize) -> Plan { Plan { block, resume: true, rate: 0 } }
+    pub fn for_size(size: u64, t: &Tiers) -> Plan {
+        match tier(size, t) {
+            Tier::Small => Plan { block: BLOCK, resume: false, rate: 0 },
+            Tier::Medium => Plan::of(BLOCK),
+            Tier::Large => Plan { block: BIG_BLOCK, resume: true, rate: t.rate_kbps * 1024 },
+        }
+    }
+}
+/// Extensão que vale comprimir (texto, código, binários); mídia e já compactados vão crus. Sem extensão: comprime.
+pub fn compressible(name: &str) -> bool {
+    const RAW: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "bmp", "ico", "mp4", "mkv", "mov", "avi", "webm", "m4v",
+        "mp3", "aac", "ogg", "opus", "flac", "m4a", "wav", "zip", "7z", "gz", "tgz", "bz2", "rar", "xz", "zst", "lz4", "cab", "msi", "jar", "apk",
+        "docx", "xlsx", "pptx", "odt", "ods", "pdf", "epub", "woff", "woff2"];
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    !RAW.contains(&ext.as_str())
+}
+/// `-C` do OpenSSH só nas faixas média e grande para tipo compressível.
+pub fn ssh_c(size: u64, name: &str, t: &Tiers) -> bool { tier(size, t) != Tier::Small && compressible(name) }
+fn tiers_path(app: &AppHandle) -> PathBuf { use tauri::Manager; app.state::<crate::App>().data_dir.join("xfer-tiers.json") }
+fn tiers(app: &AppHandle) -> Tiers { fs::read(tiers_path(app)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+#[tauri::command]
+pub fn get_xfer_tiers(app: AppHandle) -> Tiers { tiers(&app) }
+#[tauri::command]
+pub fn set_xfer_tiers(app: AppHandle, t: Tiers) -> R<()> {
+    if t.small_mb == 0 || t.medium_mb < t.small_mb { return Err("INVALID_MESSAGE".into()) }
+    fs::write(tiers_path(&app), serde_json::to_vec(&t).unwrap()).map_err(io)
+}
 
 /// Aba de origem do pedido: `ssh` não nulo = sessão SSH; senão `conn` local ou live-cmd remoto.
 #[derive(Deserialize)]
@@ -54,7 +100,13 @@ fn numbered(name: &str, n: u32) -> String {
 enum Fs { Local, Sftp(Sftp, settings::SshServer) }
 enum H { L(fs::File), S(Vec<u8>) }
 impl Fs {
-    fn ssh(s: settings::SshServer) -> R<Fs> { Ok(Fs::Sftp(Sftp::spawn(ssh::base(&s), &s.host)?, s)) }
+    fn ssh(s: settings::SshServer) -> R<Fs> { Fs::ssh_c(s, false) }
+    /// `-C` do OpenSSH nesta conexão de transferência (processo à parte do terminal).
+    fn ssh_c(s: settings::SshServer, c: bool) -> R<Fs> {
+        let mut cmd = ssh::base(&s);
+        if c { cmd.arg("-C"); }
+        Ok(Fs::Sftp(Sftp::spawn(cmd, &s.host)?, s))
+    }
     fn join(&self, d: &str, n: &str) -> String {
         match self { Fs::Local => Path::new(d).join(n).to_string_lossy().into_owned(), Fs::Sftp(..) => format!("{}/{n}", d.trim_end_matches('/')) }
     }
@@ -157,14 +209,16 @@ fn remote_sha(s: &settings::SshServer, p: &str) -> Option<[u8; 32]> {
 /// Copia `size` bytes bloco a bloco; bloco inteiro que já está no parcial (`have` bytes) com o mesmo SHA não é regravado.
 /// Devolve o SHA da origem (calculado na mesma passada) e quantos bytes foram gravados.
 #[allow(clippy::too_many_arguments)]
-fn pump(src: &mut Fs, sh: &H, size: u64, dst: &mut Fs, dh: &H, have: u64, block: usize, prog: &dyn Fn(u64) -> bool) -> R<([u8; 32], u64)> {
-    let (mut h, mut sent) = (Sha256::new(), 0);
+fn pump(src: &mut Fs, sh: &H, size: u64, dst: &mut Fs, dh: &H, have: u64, block: usize, rate: u64, prog: &dyn Fn(u64) -> bool) -> R<([u8; 32], u64)> {
+    let (mut h, mut sent, t0) = (Sha256::new(), 0, Instant::now());
     for i in 0..blocks(size, block) {
         let (off, len) = span(i, size, block);
         let b = src.read(sh, off, len)?;
         if b.len() != len { return Err("IO_ERROR".into()) }
         h.update(&b);
         if off + len as u64 > have || Sha256::digest(dst.read(dh, off, len)?) != Sha256::digest(&b) { dst.write(dh, off, &b)?; sent += len as u64; }
+        // Limite de banda: espera até o volume gravado caber no tempo decorrido.
+        if rate > 0 && let Some(w) = Duration::from_secs_f64(sent as f64 / rate as f64).checked_sub(t0.elapsed()) { std::thread::sleep(w) }
         if !prog(off + len as u64) { return Err("CANCELED".into()) }
     }
     Ok((h.finalize().into(), sent))
@@ -178,12 +232,12 @@ fn verify(dst: &mut Fs, part: &str, want: [u8; 32]) -> R<()> {
 /// Copia `sp` de `src` para a pasta `dir` de `dst`: parcial `.nome.lcpart` retomável, SHA conferido, publicação sem sobrescrever.
 /// Cancelar apaga o parcial; outra falha (rede, disco cheio) o deixa para retomar e nunca publica.
 #[allow(clippy::too_many_arguments)]
-fn copy(src: &mut Fs, sp: &str, dst: &mut Fs, dir: &str, name: &str, block: usize, prog: &dyn Fn(u64, u64) -> bool) -> R<(String, u64)> {
+fn copy(src: &mut Fs, sp: &str, dst: &mut Fs, dir: &str, name: &str, p: Plan, prog: &dyn Fn(u64, u64) -> bool) -> R<(String, u64)> {
     let size = src.stat(sp)?.ok_or("NOT_FOUND")?.1;
     let part = dst.join(dir, &format!(".{name}.lcpart"));
-    let have = dst.stat(&part)?.map_or(0, |s| s.1);
+    let have = if p.resume { dst.stat(&part)?.map_or(0, |s| s.1) } else { 0 };
     let (sh, dh) = (src.open(sp, false)?, dst.open(&part, true)?);
-    let mut r = pump(src, &sh, size, dst, &dh, have, block, &|d| prog(d, size));
+    let mut r = pump(src, &sh, size, dst, &dh, have, p.block, p.rate, &|d| prog(d, size));
     src.close(sh);
     if let (Ok(_), H::L(f)) = (&r, &dh) && let Err(e) = f.set_len(size).and_then(|_| f.sync_all()) { r = Err(io(e)) }
     dst.close(dh);
@@ -254,12 +308,13 @@ fn tmp_zip(job: &str, name: &str) -> R<PathBuf> {
     Ok(d.join(format!("{name}.zip")))
 }
 /// Arquivo ou pasta deste PC para a pasta `dir` de `dst` (Local ou SSH). Pasta vai como ZIP e é extraída lá.
-fn put(src: &Path, dst: &mut Fs, dir: &str, job: &str, cancel: &AtomicBool, prog: &dyn Fn(u64, u64) -> bool) -> R<String> {
+fn put(src: &Path, dst: &mut Fs, dir: &str, job: &str, cancel: &AtomicBool, t: &Tiers, prog: &dyn Fn(u64, u64) -> bool) -> R<String> {
     let name = src.file_name().ok_or("INVALID_MESSAGE")?.to_string_lossy().into_owned();
-    if !src.is_dir() { return copy(&mut Fs::Local, &src.to_string_lossy(), dst, dir, &name, BLOCK, prog).map(|r| r.0) }
+    let plan = |p: &Path| Plan::for_size(fs::metadata(p).map_or(0, |m| m.len()), t);
+    if !src.is_dir() { return copy(&mut Fs::Local, &src.to_string_lossy(), dst, dir, &name, plan(src), prog).map(|r| r.0) }
     let zp = tmp_zip(job, &name)?;
     let r = zip_dir(src, &zp, cancel)
-        .and_then(|_| copy(&mut Fs::Local, &zp.to_string_lossy(), dst, dir, &format!(".{name}.lczip"), BLOCK, prog))
+        .and_then(|_| copy(&mut Fs::Local, &zp.to_string_lossy(), dst, dir, &format!(".{name}.lczip"), plan(&zp), prog))
         .and_then(|(up, _)| extract(dst, &up, dir, &name));
     let _ = fs::remove_dir_all(zp.parent().unwrap());
     r
@@ -355,14 +410,17 @@ pub fn xfer_upload(app: AppHandle, tab: Tab, src: String, dir: Option<String>) -
     let rec = (crate::xhist::host_key(&tab), true, src.clone());
     let sp = PathBuf::from(src);
     let name = sp.file_name().ok_or("INVALID_MESSAGE")?.to_string_lossy().into_owned();
+    let t = tiers(&app);
     start(app, name.clone(), rec, move |ev| {
         let prog = |d, t| ev.prog(d, t);
         match b {
-            Back::Local => put(&sp, &mut Fs::Local, &dir.unwrap_or_else(|| home().to_string_lossy().into()), &ev.job, &ev.cancel, &prog),
+            Back::Local => put(&sp, &mut Fs::Local, &dir.unwrap_or_else(|| home().to_string_lossy().into()), &ev.job, &ev.cancel, &t, &prog),
             Back::Ssh(s) => {
-                let mut d = Fs::ssh(s)?;
+                // Pasta vai como ZIP (já compactado): sem `-C`.
+                let size = fs::metadata(&sp).map_or(0, |m| m.len());
+                let mut d = Fs::ssh_c(s, !sp.is_dir() && ssh_c(size, &name, &t))?;
                 let dir = match (dir, &mut d) { (Some(x), _) => x, (None, Fs::Sftp(f, _)) => f.realpath(".")?, _ => unreachable!() };
-                put(&sp, &mut d, &dir, &ev.job, &ev.cancel, &prog)
+                put(&sp, &mut d, &dir, &ev.job, &ev.cancel, &t, &prog)
             }
             // Pasta para live-cmd chega como `nome.zip`: o host ainda não extrai (follow-up do plano).
             Back::Live(c, sid) => {
@@ -382,14 +440,18 @@ pub fn xfer_download(app: AppHandle, tab: Tab, path: String, dir: Option<String>
     let dir = dir.unwrap_or_else(|| home().join("Downloads").to_string_lossy().into());
     let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).ok_or("INVALID_MESSAGE")?.to_owned();
     let rec = (crate::xhist::host_key(&tab), false, path.clone());
+    let t = tiers(&app);
     start(app, name.clone(), rec, move |ev| {
         let prog = |d, t| ev.prog(d, t);
         match b {
-            Back::Local => put(Path::new(&path), &mut Fs::Local, &dir, &ev.job, &ev.cancel, &prog),
+            Back::Local => put(Path::new(&path), &mut Fs::Local, &dir, &ev.job, &ev.cancel, &t, &prog),
             Back::Ssh(s) => {
-                let mut src = Fs::ssh(s)?;
-                if src.stat(&path)?.is_some_and(|s| s.0) { return Err("UNSUPPORTED".into()) }
-                copy(&mut src, &path, &mut Fs::Local, &dir, &name, BLOCK, &prog).map(|r| r.0)
+                let mut src = Fs::ssh(s.clone())?;
+                let (is_dir, size) = src.stat(&path)?.ok_or("NOT_FOUND")?;
+                if is_dir { return Err("UNSUPPORTED".into()) }
+                // Reabre com `-C` quando a faixa e o tipo pedem (o tamanho só se sabe pelo stat).
+                if ssh_c(size, &name, &t) { src = Fs::ssh_c(s, true)? }
+                copy(&mut src, &path, &mut Fs::Local, &dir, &name, Plan::for_size(size, &t), &prog).map(|r| r.0)
             }
             Back::Live(c, _) => {
                 let mut l = Fs::Local;
@@ -441,7 +503,7 @@ mod tests {
         fs::write(d.join("src.bin"), vec![7u8; 10_000]).unwrap();
         fs::create_dir(d.join("out")).unwrap();
         fs::write(d.join("out").join("src.bin"), b"antigo").unwrap();
-        let (fin, sent) = copy(&mut Fs::Local, &s(&d.join("src.bin")), &mut Fs::Local, &s(&d.join("out")), "src.bin", 4096, &yes).unwrap();
+        let (fin, sent) = copy(&mut Fs::Local, &s(&d.join("src.bin")), &mut Fs::Local, &s(&d.join("out")), "src.bin", Plan::of(4096), &yes).unwrap();
         assert_eq!((fin, sent), (s(&d.join("out").join("src (1).bin")), 10_000));
         assert_eq!(fs::read(d.join("out").join("src.bin")).unwrap(), b"antigo");
         assert!(!d.join("out").join(".src.bin.lcpart").exists());
@@ -457,8 +519,51 @@ mod tests {
         let mut part = data.clone();
         part[4096 + 10] ^= 0xFF;
         fs::write(d.join("out").join(".f.bin.lcpart"), &part).unwrap();
-        let (fin, sent) = copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut Fs::Local, &s(&d.join("out")), "f.bin", 4096, &yes).unwrap();
+        let (fin, sent) = copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut Fs::Local, &s(&d.join("out")), "f.bin", Plan::of(4096), &yes).unwrap();
         assert_eq!(sent, 4096);
+        assert_eq!(fs::read(fin).unwrap(), data);
+    }
+
+    #[test]
+    fn faixas_seguem_os_limites() {
+        let t = Tiers::default();
+        assert_eq!((tier(10 << 20, &t), tier((10 << 20) + 1, &t), tier(1 << 30, &t), tier((1 << 30) + 1, &t)), (Tier::Small, Tier::Medium, Tier::Medium, Tier::Large));
+        let t2 = Tiers { small_mb: 1, medium_mb: 2, rate_kbps: 5 };
+        assert_eq!(tier(3 << 20, &t2), Tier::Large);
+        assert_eq!(Plan::for_size(3 << 20, &t2), Plan { block: BIG_BLOCK, resume: true, rate: 5120 });
+        assert!(!Plan::for_size(1, &t2).resume);
+        assert!(ssh_c(3 << 20, "a.log", &t2) && !ssh_c(3 << 20, "a.mp4", &t2) && !ssh_c(1, "a.log", &t2));
+    }
+
+    #[test]
+    fn compressao_por_extensao() {
+        for n in ["a.txt", "b.RS", "c.exe", "d.dll", "e.json", "f.csv", "g.log", "h.xml", "i.html", "j.md", "k.svg", "l.sql", "Makefile"] { assert!(compressible(n), "{n}") }
+        for n in ["a.jpg", "b.PNG", "c.gif", "d.webp", "e.mp4", "f.mkv", "g.mov", "h.mp3", "i.aac", "j.ogg", "k.zip", "l.7z", "m.tar.gz", "n.rar", "o.xz", "p.zst", "q.docx", "r.xlsx", "s.pptx", "t.pdf"] { assert!(!compressible(n), "{n}") }
+    }
+
+    #[test]
+    fn limite_de_banda() {
+        let d = tmp("rate");
+        fs::write(d.join("f.bin"), vec![1u8; 40_000]).unwrap();
+        let t0 = Instant::now();
+        copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut Fs::Local, &s(&d), "g.bin", Plan { block: 8192, resume: true, rate: 100_000 }, &yes).unwrap();
+        let e = t0.elapsed();
+        assert!(e >= Duration::from_millis(380) && e < Duration::from_millis(1500), "{e:?}");
+    }
+
+    #[test]
+    fn download_sftp_so_rebaixa_bloco_alterado() {
+        let d = tmp("sftpdown");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
+        let src = s(&d.join("f.bin"));
+        fs::write(d.join("f.bin"), &data).unwrap();
+        fs::create_dir(d.join("out")).unwrap();
+        let mut part = data.clone();
+        part[70_000] ^= 0xFF;
+        fs::write(d.join("out").join(".f.bin.lcpart"), &part).unwrap();
+        let mut sf = Fs::Sftp(sftp::fake::connect(), settings::SshServer { host: "127.0.0.1".into(), port: 1, ..Default::default() });
+        let (fin, sent) = copy(&mut sf, &src, &mut Fs::Local, &s(&d.join("out")), "f.bin", Plan::of(65536), &yes).unwrap();
+        assert_eq!(sent, 65536);
         assert_eq!(fs::read(fin).unwrap(), data);
     }
 
@@ -472,7 +577,7 @@ mod tests {
         // `Fs::Sftp` com servidor falso; o SHA final cai na releitura (o servidor de teste não roda `ssh::exec`).
         let mut dst = Fs::Sftp(sftp::fake::connect(), settings::SshServer { host: "127.0.0.1".into(), port: 1, ..Default::default() });
         let out = s(&d.join("out")).replace('\\', "/");
-        let (fin, sent) = copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut dst, &out, "f.bin", 65536, &yes).unwrap();
+        let (fin, sent) = copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut dst, &out, "f.bin", Plan::of(65536), &yes).unwrap();
         assert_eq!(sent, 200_000 - 131_072, "dois blocos de 64 KiB já estavam no parcial");
         assert_eq!(fs::read(fin).unwrap(), data);
     }
@@ -491,7 +596,7 @@ mod tests {
     fn cancelar_apaga_parcial() {
         let d = tmp("cancel");
         fs::write(d.join("f.bin"), vec![1u8; 20_000]).unwrap();
-        let r = copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut Fs::Local, &s(&d), "g.bin", 4096, &|done, _| done < 8192);
+        let r = copy(&mut Fs::Local, &s(&d.join("f.bin")), &mut Fs::Local, &s(&d), "g.bin", Plan::of(4096), &|done, _| done < 8192);
         assert_eq!(r.unwrap_err(), "CANCELED");
         assert!(!d.join(".g.bin.lcpart").exists());
         assert!(!d.join("g.bin").exists());
@@ -515,7 +620,7 @@ mod tests {
         fs::write(src.join("sub").join("b.txt"), b"b").unwrap();
         fs::create_dir(d.join("out")).unwrap();
         fs::create_dir(d.join("out").join("proj")).unwrap();
-        let fin = put(&src, &mut Fs::Local, &s(&d.join("out")), "t", &AtomicBool::new(false), &yes).unwrap();
+        let fin = put(&src, &mut Fs::Local, &s(&d.join("out")), "t", &AtomicBool::new(false), &Tiers::default(), &yes).unwrap();
         assert_eq!(fin, s(&d.join("out").join("proj (1)")));
         assert_eq!(fs::read(d.join("out").join("proj (1)").join("sub").join("b.txt")).unwrap(), b"b");
         assert_eq!(fs::read_dir(d.join("out")).unwrap().count(), 2, "sem ZIP nem pasta temporária sobrando");

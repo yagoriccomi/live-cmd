@@ -297,6 +297,17 @@ $("prof-save").onclick = async () => {
   } catch { $("prof-e").hidden = false; }
 };
 
+// Faixas de tamanho da transferência (032).
+invoke("get_xfer_tiers").then(t => { $("xt-small").value = t.small_mb; $("xt-medium").value = t.medium_mb; $("xt-rate").value = t.rate_kbps; }).catch(() => {});
+$("xt-save").onclick = async () => {
+  const [s, m, r] = ["xt-small", "xt-medium", "xt-rate"].map(id => Number($(id).value));
+  const ok = [s, m, r].every(Number.isInteger) && s >= 1 && m >= s && r >= 0;
+  $("xt-e").hidden = ok; $("xt-msg").textContent = "";
+  if (!ok) return $("xt-small").focus();
+  try { await invoke("set_xfer_tiers", { t: { small_mb: s, medium_mb: m, rate_kbps: r } }); $("xt-msg").textContent = "Salvo. Vale para as próximas transferências."; }
+  catch { $("xt-e").hidden = false; }
+};
+
 $("sb-save").onclick = async () => {
   const n = Number($("sb").value);
   const ok = Number.isInteger(n) && n >= 100 && n <= 100000;

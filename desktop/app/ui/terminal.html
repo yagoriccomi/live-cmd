@@ -327,6 +327,16 @@
               <p id="sb-e" class="field-error" hidden>Use um número inteiro de 100 a 100000.</p>
               <p id="sb-msg" class="ok-text" role="status"></p>
             </fieldset>
+            <fieldset id="cfg-xfer"><legend>Transferência de arquivos</legend>
+              <label for="xt-small">Pequeno até (MB): envio direto</label>
+              <input id="xt-small" type="number" min="1" step="1" aria-describedby="xt-e">
+              <label for="xt-medium">Médio até (MB): blocos com retomada</label>
+              <input id="xt-medium" type="number" min="1" step="1" aria-describedby="xt-e">
+              <label for="xt-rate">Limite de banda dos grandes (KB/s, 0 = sem limite)</label>
+              <div class="inline"><input id="xt-rate" type="number" min="0" step="1" aria-describedby="xt-e"><button type="button" id="xt-save">Salvar</button></div>
+              <p id="xt-e" class="field-error" hidden>Use inteiros: pequeno de 1 em diante, médio maior ou igual ao pequeno, limite 0 ou mais.</p>
+              <p id="xt-msg" class="ok-text" role="status"></p>
+            </fieldset>
             <fieldset id="cfg-turn"><legend>TURN (relay)</legend>
               <label for="turn-env">Arquivo .env do TURN</label>
               <div class="inline"><input id="turn-env" type="text" spellcheck="false" aria-describedby="turn-help"><button type="button" id="turn-save">Salvar</button></div>
