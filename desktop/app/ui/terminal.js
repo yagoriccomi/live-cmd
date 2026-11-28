@@ -477,6 +477,7 @@ function activate(key, focus = true) {
   busy.delete(key);
   if (t?.split) busy.delete(t.split.key);
   renderTabs();
+  syncTree(); // 033: árvore aberta/fechada por aba
   draw(key);
   if (t?.split) draw(t.split.key, $("screen2"));
   updateBanner();
@@ -1151,7 +1152,7 @@ const termKey = (e) => {
   if (e.isComposing || e.key === "Process" || e.key === "Dead") return;
   if (paneKey(e) || screenKey(e)) return;
   // Exceções da regra #23: ficam com o app mesmo com o terminal em foco. F5 vai ao programa (#26).
-  if (e.ctrlKey && e.shiftKey && ["C", "V", "T", "W", "F6", "B", "R"].includes(e.key.length === 1 ? e.key.toUpperCase() : e.key)) return;
+  if (e.ctrlKey && e.shiftKey && ["C", "V", "T", "W", "F6", "B", "R", "E"].includes(e.key.length === 1 ? e.key.toUpperCase() : e.key)) return;
   if (e.ctrlKey && e.key === "Tab") return;
   if (e.key === "F11") return;
   const z = zoomDir(e);
@@ -1210,6 +1211,7 @@ document.addEventListener("keydown", (e) => {
     const i = tabs.findIndex((t) => t.key === active);
     if (tabs.length) activate(tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].key);
   }
+  else if (e.ctrlKey && e.shiftKey && !e.altKey && k === "E") { e.preventDefault(); toggleTree(); } // 033
   else if (e.ctrlKey && e.shiftKey && !e.altKey && k === "B") {
     e.preventDefault();
     toggleSide();
@@ -1562,7 +1564,7 @@ for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("click", (e)
 for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("mousemove", (e) => scr.classList.toggle("ctrl", e.ctrlKey));
 
 // Arrastar arquivo(s): sessão local cola o(s) caminho(s) entre aspas; remota envia ao outro PC (pasta atual da sessão, senão a padrão do host).
-window.__TAURI__.event.listen("term-cwd", (e) => { dropCwds[e.payload.key] = e.payload.cwd || undefined; renderSidebar(); }); // #11: nome do card segue o `cd`
+window.__TAURI__.event.listen("term-cwd", (e) => { dropCwds[e.payload.key] = e.payload.cwd || undefined; renderSidebar(); syncTree(); }); // #11: nome do card segue o `cd`
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(async ({ payload }) => {
   if (payload.type !== "drop" || !payload.paths?.length) return;
   // Solto sobre um painel: ele vira o focado e recebe o(s) arquivo(s); fora dos painéis vale o focado.
@@ -1604,7 +1606,7 @@ const KEYS = [["Ctrl+C", "Copiar seleção (sem seleção: interrompe, ^C)"], ["
   ["Ctrl+= / Ctrl+- / Ctrl+0", "Zoom: no terminal, a fonte de todos; fora, o app"], ["Shift+PgUp / Shift+PgDn", "Rolar o histórico (sem Shift: no shell rola, em tela cheia vai ao programa)"],
   ["Ctrl+Home / Ctrl+End", "Topo / fim do histórico"],
   ["Arrastar o divisor", "Ajustar os painéis · duplo clique volta a 50/50 · setas ajustam"],
-  ["Ctrl+Tab / Ctrl+Shift+Tab", "Próxima / aba anterior"], ["Ctrl+Shift+B", "Mostrar/ocultar lista lateral"], ["Ctrl+Shift+F6", "Ir para a lista lateral"],
+  ["Ctrl+Tab / Ctrl+Shift+Tab", "Próxima / aba anterior"], ["Ctrl+Shift+B", "Mostrar/ocultar lista lateral"], ["Ctrl+Shift+E", "Mostrar/ocultar árvore de arquivos (clique no arquivo escreve @caminho)"], ["Ctrl+Shift+F6", "Ir para a lista lateral"],
   ["Ctrl+roda do mouse", "Zoom da fonte dos terminais"], ["Roda do mouse", "Rolar histórico"],
   ["Ctrl+clique", "Abrir link ou caminho"], ["Botão direito", "Colar (com seleção: copiar)"], ["Shift+botão direito / Shift+F10 / ☰", "Menu do terminal"], ["Arrastar arquivo", "Local: cola o caminho · Remoto/SSH: envia e cola o caminho"]];
 // Atalhos remapeáveis: ação fixa, tecla editável em Configurações > Atalhos (#55; clique na tecla e pressione a nova). Salvos no localStorage.
