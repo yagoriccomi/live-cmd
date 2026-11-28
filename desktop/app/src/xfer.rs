@@ -473,11 +473,16 @@ pub fn xfer_download(app: AppHandle, tab: Tab, path: String, dir: Option<String>
                 if ssh_c(size, &name, &t) { src = Fs::ssh_c(s, true)? }
                 copy(&mut src, &path, &mut Fs::Local, &dir, &name, Plan::for_size(size, &t), &prog).map(|r| r.0)
             }
-            Back::Live(c, _) => {
+            Back::Live(c, sid) => {
                 let mut l = Fs::Local;
                 let part = l.join(&dir, &format!(".{name}.lcpart"));
-                // ponytail: o tamanho só chega no init; zstd no download vai só pelo tipo do arquivo.
-                let z = compressible(&name) && c.caps().iter().any(|x| x == "zstd");
+                // Mesma regra do upload: tipo compressível e faixa média/grande. O tamanho vem do `fs_list` da pasta-mãe (falha = sem zstd).
+                let z = compressible(&name) && c.caps().iter().any(|x| x == "zstd") && {
+                    let parent = path.trim_end_matches(['/', '\\']).rsplit_once(['/', '\\']).map(|p| p.0).filter(|p| !p.is_empty());
+                    let size = parent.and_then(|p| live_list(&c, sid.as_deref(), Some(p)).ok()).and_then(|v| v["entries"].as_array()
+                        .and_then(|es| es.iter().find(|e| e["name"] == name.as_str()).and_then(|e| e["size"].as_u64()))).unwrap_or(0);
+                    ssh_c(size, &name, &t)
+                };
                 if let Err(e) = c.download(&path, Path::new(&part), z, ev.arc()) { if e == "CANCELED" { l.remove(&part) } return Err(e) }
                 let fin = l.free(&dir, &name)?;
                 l.publish(&part, &fin)?;
