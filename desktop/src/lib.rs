@@ -469,6 +469,7 @@ impl Hub {
                     // SSH: destino vai junto (a UI acha o servidor mesmo após reiniciar); pasta é remota, git roda lá pela UI.
                     let ssh = sid.and_then(|s| self.ssh.get(&s));
                     if let Some(t) = ssh { x["ssh"] = json!({"user": t.user, "host": t.host, "port": t.port}); }
+                    if let Some((agent, _)) = sid.and_then(|s| self.ai.get(&s)) { x["agent"] = agent.clone().into(); }
                     if let Some(d) = sid.and_then(|s| self.cwds.get(&s)) {
                         x["cwd"] = d.to_string_lossy().into_owned().into();
                         if ssh.is_none() && let Some(g) = git_cached(d) { x["git"] = g; }
@@ -488,7 +489,14 @@ impl Hub {
             Req::Detach(sid) => self.s.detach(conn, sid, now)?,
             Req::Close(sid) => { let ok = self.s.close(sid)?; self.forget(&[sid]); self.dirty = true; ok }
             Req::Focus(_) => unreachable!("tratado na conexão"),
-            Req::Rename { session_id, label } => { self.dirty = true; self.s.rename(session_id, label)? }
+            Req::Rename { session_id, label } => {
+                let ok = self.s.rename(session_id, label)?;
+                // Nome é do host: grava já e atualiza o registro do agente (a retomada usa o nome novo).
+                self.dirty = true;
+                self.save();
+                if self.ai.contains_key(&session_id) { self.note_agent(&session_id); }
+                ok
+            }
             Req::Extra(r) => {
                 if matches!(r, extras::Req::AgentList { ext: true }) { self.waiting_subs.insert(conn); }
                 self.extra(r, now)?
@@ -540,7 +548,7 @@ impl Hub {
                 // Mesmas regras do `session_create` com agente (já validados no parse): pasta absoluta que existe.
                 let dir = cwd.as_ref().map(PathBuf::from);
                 if dir.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) { return Err(auth::Error::NotFound); }
-                let label = label.unwrap_or_else(|| extras::agent_label(cwd.as_deref(), &agent));
+                let label = label.unwrap_or_else(|| extras::agent_label(cwd.as_deref()));
                 let profile = pick(None)?;
                 let sid = self.open(None, &profile, dir, Some(label), cols, rows, now)?;
                 self.start_ai(sid, agent, args, false);
@@ -1576,6 +1584,26 @@ TURN_TTL_S=21600
         let _ = b.s.close(keep);
         let _ = std::fs::remove_dir_all(dir);
     }
+    /// Renomear grava no host na hora: reiniciar o daemon logo depois mantém o nome novo.
+    #[test]
+    fn rename_grava_no_host() {
+        let dir = std::env::temp_dir().join(format!("live-cmd-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("sessions.json");
+        let prof = || vec![("test-cmd".to_string(), Profile { label: "cmd".into(), command: "cmd.exe".into(), osc: false })];
+        let mut a = Hub { profiles: prof(), store: Some(store.clone()), ..Default::default() };
+        let sid = a.open(None, "test-cmd", None, Some("velho".into()), 80, 24, now_ms()).unwrap();
+        a.request(1, [0; 32], Req::Rename { session_id: sid, label: "novo".into() }, now_ms()).unwrap();
+        let saved = read_saved(&store);
+        assert_eq!(saved.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["novo"], "sem esperar o debounce");
+        let _ = a.s.close(sid);
+        let mut b = Hub { profiles: prof(), ..Default::default() };
+        b.restore(saved);
+        assert_eq!(b.s.saved(0)[0].1, "novo");
+        let _ = b.s.close(sid);
+        let _ = std::fs::remove_dir_all(dir);
+    }
     /// Retomar agente encerrado: `session_create` com `resume_id` recria a sessão com o mesmo id; id vivo é recusado.
     #[test]
     fn create_resume_keeps_id() {
@@ -1628,13 +1656,13 @@ TURN_TTL_S=21600
         assert_eq!(h.prof.get(&[0x6b; 16]).map(String::as_str), Some("test-b"), "perfil gravado, não o primeiro");
         assert!(matches!(h.extra(X::AgentResume { session_id: [0x6c; 16], cols: 80, rows: 24 }, now_ms()), Err(auth::Error::InvalidMessage)), "args do disco com metacaractere");
         assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == [0x6b; 16]), "retomar pelo celular grava no registro");
-        // Nova sessão de agente pelo celular: primeiro perfil, rótulo `<pasta> · <agente>`, registrada no provedor.
+        // Nova sessão de agente pelo celular: primeiro perfil, rótulo `<pasta>` (sem nome do agente), registrada no provedor.
         let dir = std::env::temp_dir().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
         let v = h.extra(X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(dir.clone()), label: None, cols: 80, rows: 24 }, now_ms()).unwrap();
         let created = auth::uuid_bytes(v["session_id"].as_str().unwrap()).unwrap();
         assert_eq!(h.prof.get(&created).map(String::as_str), Some("test-a"));
         let folder = dir.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap().to_owned();
-        assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == created && x.1 == "codex" && x.2 == format!("{folder} · codex")));
+        assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == created && x.1 == "codex" && x.2 == folder));
         assert!(matches!(h.extra(X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(r"C:\nao\existe\x".into()), label: None, cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)));
         // Remover: fecha o terminal e tira do registro.
         h.extra(X::AgentRemove { session_id: created }, now_ms()).unwrap();

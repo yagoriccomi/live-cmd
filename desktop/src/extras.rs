@@ -581,10 +581,10 @@ pub fn ssh_keys(root: &std::path::Path, path: &str) -> R<(String, Vec<String>, V
     Ok((shown, dirs, keys))
 }
 
-/// Rótulo padrão de nova sessão de agente: `<pasta> · <agente>` (mesma regra do diálogo desktop).
-pub fn agent_label(cwd: Option<&str>, agent: &str) -> String {
+/// Rótulo padrão de nova sessão de agente: nome da pasta (mesma regra do diálogo desktop); o agente vai no campo `agent`.
+pub fn agent_label(cwd: Option<&str>) -> String {
     let folder = cwd.unwrap_or("").rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("~");
-    format!("{folder} · {agent}").chars().take(64).collect()
+    folder.chars().take(64).collect()
 }
 
 /// Desfaz mojibake de rótulo: UTF-8 lido como Latin-1/ANSI (`live-cmd Â· claude` -> `live-cmd · claude`).
@@ -636,7 +636,7 @@ mod tests {
         // Já correto, ASCII, vazio e Latin-1 que não é UTF-8 válido ficam iguais.
         for ok in ["live-cmd \u{b7} claude", "build", "", "\u{c2} sozinho", "dire\u{e7}\u{e3}o \u{c3}", "\u{4e2d}\u{c2}"] { assert_eq!(fix_mojibake(ok), ok); }
         assert_eq!(fix_mojibake(&fix_mojibake("x \u{c2}\u{b7} y")), "x \u{b7} y", "idempotente");
-        assert_eq!(agent_label(Some(r"C:\p\live-cmd"), "claude"), "live-cmd \u{b7} claude");
+        assert_eq!(agent_label(Some(r"C:\p\live-cmd")), "live-cmd");
     }
 
     const CID: &str = "9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d";
@@ -970,8 +970,8 @@ mod tests {
 
     #[test]
     fn rotulo_padrao_do_agente() {
-        assert_eq!(agent_label(Some(r"C:\proj\api\"), "claude"), "api · claude");
-        assert_eq!(agent_label(None, "codex"), "~ · codex");
+        assert_eq!(agent_label(Some(r"C:\proj\api\")), "api");
+        assert_eq!(agent_label(None), "~");
     }
 
     #[test]

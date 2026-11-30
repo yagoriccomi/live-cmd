@@ -233,8 +233,7 @@ function renameSession(conn, sid, span, label) {
   if (!span) return;
   editInline(span, cur, async (v) => {
     await invoke("term_rename", { conn, sessionId: sid, label: v });
-    layoutOf(conn).named[sid] = true; saveSideOrder(conn); // nome manual não segue mais o `cd`
-    for (const t of allRecs()) if (t.conn === conn && t.sid === sid) { t.label = v; t.title = titleOf(conn, { label: v }); window.histMeta?.(conn, { session_id: sid, label: v }); }
+    for (const t of allRecs()) if (t.conn === conn && t.sid === sid) { t.label = v; t.title = titleOf(conn, { label: v }); window.histMeta?.(conn, { session_id: sid, label: v, agent: t.agent }); }
     await refresh(conn);
     renderTabs();
   });
@@ -404,7 +403,7 @@ async function split(t, conn, sid, meta) {
     try { ok = await invoke("term_attach", { conn, sessionId: sid, cols, rows }); } catch (e) { return banner(msg(e), "err"); }
     const s = conns[conn]?.sessions.find((s) => s.session_id === sid) || meta || { session_id: sid };
     window.histMeta?.(conn, s);
-    rec = { key, conn, sid, label: s.label, title: titleOf(conn, s), exited: ok?.state === "exited" ? ok.exit_code ?? 0 : null };
+    rec = { key, conn, sid, label: s.label, agent: s.agent, title: titleOf(conn, s), exited: ok?.state === "exited" ? ok.exit_code ?? 0 : null };
   }
   if (t.split) unsplit(t, false);
   t.split = rec;
@@ -500,7 +499,7 @@ async function openSession(conn, s, focus = true) {
     let ok;
     try { ok = await invoke("term_attach", { conn, sessionId: s.session_id, cols, rows }); }
     catch (e) { return banner(msg(e), "err"); }
-    tabs.push({ key, conn, sid: s.session_id, label: s.label, title: titleOf(conn, s), exited: ok.state === "exited" ? ok.exit_code ?? 0 : null });
+    tabs.push({ key, conn, sid: s.session_id, label: s.label, agent: s.agent, title: titleOf(conn, s), exited: ok.state === "exited" ? ok.exit_code ?? 0 : null });
     window.histMeta?.(conn, s);
   }
   activate(key, focus);
@@ -605,7 +604,7 @@ function agentIcon(conn, agent) {
   agentIcons.get(k).then((u) => { if (u) { i.textContent = ""; i.style.backgroundImage = `url("${u}")`; } });
   return i;
 }
-const sessionKind = (label = "") => /\b(claude|openclaude|codex|antigravity)\b/i.test(label) ? "agent" : /\bssh\b|@/i.test(label) ? "ssh" : "shell";
+const sessionKind = (label = "", agent) => agent ? "agent" : /\b(claude|openclaude|codex|antigravity)\b/i.test(label) ? "agent" : /\bssh\b|@/i.test(label) ? "ssh" : "shell";
 let sideFilter = "";
 function sessionItem(conn, s) {
   const li = el("li"), b = el("button");
@@ -613,13 +612,12 @@ function sessionItem(conn, s) {
   const key = conn + "/" + s.session_id;
   b.dataset.key = key; // F2/Delete fora do terminal
   if (key === active) b.setAttribute("aria-current", "true");
-  // #11: nome = pasta atual (segue o `cd`), salvo se renomeado à mão.
+  // Nome = rótulo salvo no host (igual em toda máquina e após reiniciar); a pasta atual vai no subtítulo.
   const cwd = dropCwds[key] || s.cwd;
-  const auto = !layoutOf(conn).named[s.session_id] && baseName(cwd);
-  const name = el("span", "card-t", auto || (s.label || "Terminal").replace(/\\{2,}/g, "\\")); // host remoto manda barras escapadas
+  const name = el("span", "card-t", (s.label || "Terminal").replace(/\\{2,}/g, "\\")); // host remoto manda barras escapadas
   name.ondblclick = (e) => { e.stopPropagation(); renameSession(conn, s.session_id, name); };
   // Visual V1 Aurora: ícone pelo tipo, pasta atual (OSC 7) e estado por extenso.
-  const kind = sessionKind(s.label);
+  const kind = sessionKind(s.label, s.agent);
   li.dataset.kind = kind;
   const txt = el("span", "card-txt");
   txt.append(name, el("span", "card-s mono", cwd || (s.state === "exited" ? "sessão encerrada" : "")));
@@ -654,7 +652,7 @@ function sessionItem(conn, s) {
     st.onclick = (e) => { e.stopPropagation(); menu(st, badgeMenu(conn, s.session_id)); };
   }
   const tile = el("span", "tile", kind === "agent" ? null : KIND_ICON[kind]);
-  if (kind === "agent") tile.append(agentIcon(conn, (s.label.match(/\b(openclaude|claude|codex|antigravity)\b/i) || [, "?"])[1].toLowerCase()));
+  if (kind === "agent") tile.append(agentIcon(conn, s.agent || (s.label.match(/\b(openclaude|claude|codex|antigravity)\b/i) || [, "?"])[1].toLowerCase()));
   b.append(tile, txt, st);
   b.firstChild.setAttribute("aria-hidden", "true");
   if (busy.has(key)) b.append(actDot());
@@ -705,7 +703,7 @@ function splitCard(conn, s) {
 }
 
 // ---------- #9/#10/#37: grupos, arraste e ordem (salvos no host: `layout_get`/`layout_set`) ----------
-// Layout por conexão: { order: [sid], group: {sid: grupo manual}, named: {sid: true}, badge: {sid: chave}, pinned: grupo }.
+// Layout por conexão: { order: [sid], group: {sid: grupo manual}, badge: {sid: chave}, pinned: grupo }.
 const layouts = {};
 const layoutFetched = new Set();
 // Arraste de card por ponteiro: passa de 8 px, marca o alvo sob o cursor; ao soltar, chama o `__drop` dele.
@@ -732,7 +730,7 @@ document.addEventListener("pointercancel", cardStop);
 const baseName = (p) => (p || "").replace(/\\{2,}/g, "\\").split(/[\\/]/).filter(Boolean).pop() || "";
 function layoutOf(conn) {
   const L = layouts[conn] ||= {};
-  L.order ||= []; L.group ||= {}; L.named ||= {}; L.badge ||= {};
+  L.order ||= []; L.group ||= {}; L.badge ||= {};
   return L;
 }
 function saveSideOrder(conn) {
@@ -828,7 +826,7 @@ function newButton(conn) {
 
 function renderSidebar() {
   if ($("sidebar").querySelector("input.rename")) { tabsLater = true; return; }
-  const shown = conns[LOCAL].sessions.filter((s) => !sideFilter || (s.ssh ? "ssh" : sessionKind(s.label)) === sideFilter);
+  const shown = conns[LOCAL].sessions.filter((s) => !sideFilter || (s.ssh ? "ssh" : sessionKind(s.label, s.agent)) === sideFilter);
   $("local-ul").replaceChildren(...groupedItems(LOCAL, shown.filter((s) => !s.ssh)));
   // Categoria SSH: um card por servidor (user@host:porta), abas embaixo, como os outros PCs.
   const servers = new Map();

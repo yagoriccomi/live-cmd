@@ -64,12 +64,14 @@ pub fn record_done(app: &AppHandle, key: &str, code: Option<i64>) {
 
 /// Rótulo e PC da aba, para gravar junto do comando.
 #[tauri::command]
-pub fn hist_meta(app: AppHandle, conn: String, session_id: String, label: String, pc: String) {
-    let kind = kind_of(&label).to_owned();
+pub fn hist_meta(app: AppHandle, conn: String, session_id: String, label: String, pc: String, agent: Option<String>) {
     let h = app.state::<History>();
     let mut meta = h.meta.lock().unwrap();
+    let old = meta.get(&format!("{conn}/{session_id}"));
+    // Renomear manda só o rótulo: a guia que já era de agente continua `ia`.
+    let kind = meta_kind(old.map(|m| m.kind.as_str()), &label, agent.as_deref()).to_owned();
     // A pasta pode ter chegado antes (cwd_changed no attach): fica.
-    let cwd = meta.get(&format!("{conn}/{session_id}")).and_then(|m| m.cwd.clone());
+    let cwd = old.and_then(|m| m.cwd.clone());
     let m = Meta { kind, label: label.chars().take(64).collect(), pc: pc.chars().take(40).collect(), cwd };
     meta.insert(format!("{conn}/{session_id}"), m);
 }

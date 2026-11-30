@@ -362,11 +362,11 @@ async function newAi(conn, dir, agent0) {
   const p = conns[conn].profiles[0];
   if (!p) return banner(msg("NOT_FOUND"), "err");
   // Grupo = nome da pasta raiz.
-  const label = `${(cwd || "").split(/[\\/]/).filter(Boolean).pop() || "~"} · ${agent}`.slice(0, 64);
+  const label = ((cwd || "").split(/[\\/]/).filter(Boolean).pop() || "~").slice(0, 64);
   const { cols, rows } = size();
   try {
     const sid = await invoke("term_create", { conn, profileId: p.profile_id, label, cols, rows, cwd, agent, args });
-    await openSession(conn, { session_id: sid, label, state: "running" });
+    await openSession(conn, { session_id: sid, label, agent, state: "running" });
     refresh(conn);
   } catch (e) { banner(msg(e), "err"); }
 }

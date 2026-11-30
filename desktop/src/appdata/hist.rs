@@ -162,6 +162,16 @@ impl Store {
 }
 
 /// Tipo de sessão pelo rótulo da aba. `ia` (agente) não é gravado: lá se digita prompt, não comando.
+/// Tipo da aba ao atualizar o rótulo: renomear manda só o rótulo, e a guia que já era de agente continua `ia`.
+pub fn meta_kind(old: Option<&str>, label: &str, agent: Option<&str>) -> &'static str {
+    if agent.is_none() && old == Some("ia") { "ia" } else { session_kind(label, agent) }
+}
+
+/// Com `agent` preenchido (campo da lista do host) é sempre `ia`, mesmo que o rótulo seja só a pasta.
+pub fn session_kind(label: &str, agent: Option<&str>) -> &'static str {
+    if agent.is_some_and(|a| !a.is_empty()) { "ia" } else { kind_of(label) }
+}
+
 pub fn kind_of(label: &str) -> &'static str {
     let l = label.to_lowercase();
     let has = |w: &str| l.split(|c: char| !c.is_alphanumeric() && c != '-').any(|t| t == w);
@@ -381,6 +391,10 @@ mod tests {
         assert_eq!(kind_of("Ubuntu"), "wsl");
         assert_eq!(kind_of("app · claude"), "ia");
         assert_eq!(kind_of("build"), "outro");
+        assert_eq!(session_kind("minha-pasta", Some("codex")), "ia");
+        assert_eq!(session_kind("minha-pasta", Some("")), "outro");
+        assert_eq!(meta_kind(Some("ia"), "meu-agente", None), "ia");
+        assert_eq!(meta_kind(Some("outro"), "meu-nome", None), "outro");
     }
 
     #[test]
