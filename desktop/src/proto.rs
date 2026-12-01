@@ -65,6 +65,8 @@ pub fn parse_u64(v: &Value) -> R<u64> {
 pub enum Focus { Foreground, Background }
 /// CLIs de IA que `session_create` pode iniciar.
 pub const AGENTS: [&str; 4] = ["claude", "openclaude", "codex", "antigravity"];
+/// Identificador de agente (padrão ou cadastrado em `agent-profiles.json`): slug curto, seguro para arquivo.
+pub fn valid_agent_id(a: &str) -> bool { !a.is_empty() && a.len() <= 40 && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') }
 /// Argumentos extras do agente: vão digitados no shell, então só caracteres sem efeito de shell.
 pub fn valid_args(a: &str) -> bool { a.len() <= 512 && a.chars().all(|c| c.is_ascii_alphanumeric() || " ._=/:-,".contains(c)) }
 #[derive(Debug, Clone, PartialEq)]
@@ -120,7 +122,7 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
         "session_create" => {
             fields(&["profile_id", "cols", "rows"], &["label", "cwd", "agent", "args", "resume_id", "ssh"])?;
             let agent = o.get("agent").map(|_| s("agent").map(str::to_owned)).transpose()?;
-            if agent.as_deref().is_some_and(|a| !AGENTS.contains(&a)) { return Err(InvalidMessage); }
+            if agent.as_deref().is_some_and(|a| !valid_agent_id(a)) { return Err(InvalidMessage); }
             let args = o.get("args").map(|_| s("args").map(str::to_owned)).transpose()?;
             if args.as_ref().is_some_and(|a| !valid_args(a)) { return Err(InvalidMessage); }
             let cwd = o.get("cwd").map(|_| s("cwd").map(str::to_owned)).transpose()?;

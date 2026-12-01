@@ -564,6 +564,10 @@ async function refresh(conn) {
     const v = await invoke("term_list", { conn });
     conns[conn].sessions = v.sessions;
     conns[conn].profiles = v.profiles;
+    if (Array.isArray(v.agents)) {
+      conns[conn].agents = v.agents;
+      if (conn === LOCAL) window.syncAgentNames?.(v.agents);
+    }
     conns[conn].sessionsLoaded = true;
   } catch { if (conns[conn]) { conns[conn].sessions = []; conns[conn].sessionsLoaded = false; } }
   renderSidebar();
@@ -942,14 +946,19 @@ $("menu").onkeydown = (e) => {
 };
 document.addEventListener("mousedown", (e) => { if (!$("menu").hidden && !$("menu").contains(e.target)) closeMenu(false); });
 
+window.setLocalProfiles = (list) => {
+  if (conns[LOCAL]) conns[LOCAL].profiles = list.map(({ profile_id, label }) => ({ profile_id, label }));
+};
+window.setLocalAgents = (list) => {
+  if (conns[LOCAL]) conns[LOCAL].agents = list;
+};
 async function profileMenu(anchor, conn) {
-  const antigravity = await hasAntigravity(conn);
+  const agents = await window.agentsForConn(conn);
   if (!anchor.isConnected || !conns[conn]) return;
   const p = conns[conn].profiles;
-  // #63: uma lista só, grupos "Shells" (perfis do host, cadastrados inclusive) e "Agentes" (abre o formulário já com o agente).
-  const agents = Object.entries(AGENT_NAME).filter(([a]) => a !== "antigravity" || antigravity);
+  // #63: uma lista só, grupos "Shells" (perfis do host, cadastrados inclusive) e "Agentes" (da lista de Configurações > Agentes).
   menu(anchor, ["#Shells", ...(p.length ? p.map((x) => [x.label, () => newSession(conn, x)]) : [["Nenhum perfil disponível."]]),
-    "#Agentes", ...agents.map(([a, label]) => [label, () => newAi(conn, undefined, a)])]);
+    "#Agentes", ...(agents.length ? agents.map((a) => [a.label, () => newAi(conn, undefined, a.id)]) : [["Nenhum agente configurado."]])]);
 }
 
 // Agente de IA: newAi(conn) mora em agents.js (formulário do ticket 019).

@@ -165,9 +165,9 @@ pub fn icon_mime(b: &[u8]) -> Option<&'static str> {
     else { None }
 }
 
-/// Nome do agente vira nome de arquivo no host: só agente conhecido.
+/// Nome do agente vira nome de arquivo no host: slug seguro (padrão ou cadastrado).
 fn icon_agent(a: &str) -> R<String> {
-    if crate::proto::AGENTS.contains(&a) { Ok(a.to_owned()) } else { Err(InvalidMessage) }
+    if crate::proto::valid_agent_id(a) { Ok(a.to_owned()) } else { Err(InvalidMessage) }
 }
 
 /// `None`: o tipo não é extra. `Some(Err)`: é extra, mas inválido.
@@ -202,7 +202,7 @@ fn parse_known(ty: &str, o: &Map<String, Value>) -> R<Req> {
         "agent_create" => {
             fields(&["agent", "cols", "rows"], &["args", "cwd", "label"])?;
             let agent = s("agent")?;
-            if !crate::proto::AGENTS.contains(&agent) { return Err(InvalidMessage); }
+            if !crate::proto::valid_agent_id(agent) { return Err(InvalidMessage); }
             let args = opt_s("args")?.unwrap_or("").trim().to_owned();
             if !crate::proto::valid_args(&args) { return Err(InvalidMessage); }
             // Pasta: o hub ainda exige caminho absoluto que exista (NOT_FOUND se não).
@@ -245,10 +245,10 @@ fn parse_known(ty: &str, o: &Map<String, Value>) -> R<Req> {
         "ssh_key_list" => { fields(&[], &["path"])?; Req::SshKeyList(opt_s("path")?.map(|p| text(p.trim(), 0, 1024)).transpose()?.unwrap_or_default()) }
         "agent_default_get" => { fields(&[], &[])?; Req::AgentDefaultGet }
         "agent_default_set" => {
-            // Mesmas regras do `agent_create`: agente conhecido, args sem efeito de shell, pasta como texto curto.
+            // Mesmas regras do `agent_create`: agente válido, args sem efeito de shell, pasta como texto curto.
             fields(&["agent"], &["cwd", "args"])?;
             let agent = s("agent")?;
-            if !crate::proto::AGENTS.contains(&agent) { return Err(InvalidMessage); }
+            if !crate::proto::valid_agent_id(agent) { return Err(InvalidMessage); }
             let args = opt_s("args")?.unwrap_or("").trim().to_owned();
             if !crate::proto::valid_args(&args) { return Err(InvalidMessage); }
             let cwd = match o.get("cwd") { None | Some(Value::Null) => None, Some(_) => Some(text(s("cwd")?.trim(), 0, 1024)?).filter(|c| !c.is_empty()) };
@@ -257,7 +257,7 @@ fn parse_known(ty: &str, o: &Map<String, Value>) -> R<Req> {
         "agent_args" => {
             fields(&["agent"], &[])?;
             let agent = s("agent")?;
-            if !crate::proto::AGENTS.contains(&agent) { return Err(InvalidMessage); }
+            if !crate::proto::valid_agent_id(agent) { return Err(InvalidMessage); }
             Req::AgentArgs(agent.to_owned())
         }
         "agent_icon_get" => { fields(&["agent"], &[])?; Req::AgentIconGet(icon_agent(s("agent")?)?) }
@@ -499,7 +499,7 @@ pub fn agent_default_ok(d: Option<&AgentDefault>) -> Value {
 }
 
 /// Opções conhecidas de cada agente (autocomplete do campo "Comandos extras"), com descrição.
-fn known_args(agent: &str) -> &'static [(&'static str, &'static str)] {
+pub fn known_args(agent: &str) -> &'static [(&'static str, &'static str)] {
     const CLAUDE: &[(&str, &str)] = &[
         ("--model opus", "Modelo Opus"), ("--model sonnet", "Modelo Sonnet"), ("--continue", "Retoma a última conversa da pasta"),
         ("--permission-mode plan", "Só planeja, não edita"), ("--permission-mode acceptEdits", "Aceita edições sem perguntar"),
@@ -520,12 +520,21 @@ fn known_args(agent: &str) -> &'static [(&'static str, &'static str)] {
         _ => &[],
     }
 }
-/// Usados primeiro, depois os conhecidos; sem vazios, repetidos ou args fora da regra do `agent_create`.
+/// Usados primeiro, depois os conhecidos (ou os configurados em `agent-profiles.json`); sem vazios, repetidos ou args fora da regra.
 /// `args` (texto) fica para clientes antigos; `options` traz a descrição; `installed` diz se o CLI está no PATH do host.
 pub fn agent_args_ok(agent: &str, used: &[String], installed: bool) -> Value {
-    let mut out: Vec<(String, &str)> = vec![];
-    for (a, l) in used.iter().map(|a| (a.trim(), "Já usado neste host")).chain(known_args(agent).iter().copied()) {
-        if !a.is_empty() && crate::proto::valid_args(a) && !out.iter().any(|o| o.0 == a) { out.push((a.to_owned(), l)); }
+    agent_args_ok_with(agent, used, installed, None)
+}
+pub fn agent_args_ok_with(agent: &str, used: &[String], installed: bool, custom: Option<&[(String, String)]>) -> Value {
+    let mut out: Vec<(String, String)> = vec![];
+    let mut push = |a: &str, l: &str| {
+        let a = a.trim();
+        if !a.is_empty() && crate::proto::valid_args(a) && !out.iter().any(|o| o.0 == a) { out.push((a.to_owned(), l.to_owned())); }
+    };
+    for a in used { push(a, "Já usado neste host"); }
+    match custom {
+        Some(opts) => for (a, l) in opts { push(a, l); },
+        None => for &(a, l) in known_args(agent) { push(a, l); },
     }
     let mut extra = Map::new();
     extra.insert("agent".into(), agent.into());
@@ -679,7 +688,7 @@ mod tests {
             ("campo_desconhecido", json!({"type":"ssh_list","api":1,"x":1})),
             ("resume_sid_maiusculo", json!({"type":"agent_resume","api":1,"session_id":SID.to_uppercase(),"cols":80,"rows":24})),
             ("resume_cols_0", json!({"type":"agent_resume","api":1,"session_id":SID,"cols":0,"rows":24})),
-            ("create_agente_desconhecido", json!({"type":"agent_create","api":1,"agent":"bash","cols":80,"rows":24})),
+            ("create_agente_invalido", json!({"type":"agent_create","api":1,"agent":"bad agent","cols":80,"rows":24})),
             ("create_args_shell", json!({"type":"agent_create","api":1,"agent":"claude","args":"& calc","cols":80,"rows":24})),
             ("create_label_65", json!({"type":"agent_create","api":1,"agent":"claude","label":"x".repeat(65),"cols":80,"rows":24})),
             ("connect_id_vazio", json!({"type":"ssh_connect","api":1,"server_id":"","cols":80,"rows":24})),
@@ -703,7 +712,7 @@ mod tests {
             ("folder_path_controle", json!({"type":"folder_list","api":1,"path":"C:\\a\nb"})),
             ("chave_path_numero", json!({"type":"ssh_key_list","api":1,"path":1})),
             ("chave_campo_extra", json!({"type":"ssh_key_list","api":1,"filter":"*"})),
-            ("padrao_agente_desconhecido", json!({"type":"agent_default_set","api":1,"agent":"bash"})),
+            ("padrao_agente_invalido", json!({"type":"agent_default_set","api":1,"agent":"bad agent"})),
             ("padrao_args_shell", json!({"type":"agent_default_set","api":1,"agent":"claude","args":"& calc"})),
             ("padrao_sem_agente", json!({"type":"agent_default_set","api":1,"args":"--verbose"})),
             // Capacidades novas (opt-in).
@@ -742,7 +751,7 @@ mod tests {
     fn agent_args_sugestoes() {
         let req = |a: Value| parse_control(&json!({"v":1,"connection_id":CID,"request_id":RID,"type":"agent_args","api":1,"agent":a}).to_string(), CID);
         assert!(matches!(req("codex".into()), Ok(Control::Request { req: P::Extra(Req::AgentArgs(_)), .. })));
-        assert!(matches!(req("bash".into()), Err(InvalidMessage)), "agente desconhecido");
+        assert!(matches!(req("bad agent".into()), Err(InvalidMessage)), "id de agente inválido");
         let used = ["--model haiku".to_string(), " --verbose ".into(), "--model haiku".into(), "& calc".into(), String::new()];
         let v = agent_args_ok("claude", &used, true);
         let a: Vec<&str> = v["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();

@@ -266,11 +266,18 @@ impl Hub {
         self.dirty = true;
         Ok(sid)
     }
+    fn agent_profiles(&self) -> Vec<appdata::settings::AgentProfile> {
+        self.store.as_ref().and_then(|p| p.parent()).map(appdata::settings::agent_profiles).unwrap_or_else(appdata::settings::default_agents)
+    }
+    fn agent_known(&self, a: &str) -> bool {
+        proto::AGENTS.contains(&a) || self.agent_profiles().iter().any(|x| x.id == a)
+    }
     /// Inicia (ou retoma) o CLI de IA dentro do shell da sessão; o id da conversa é o id da sessão.
     fn start_ai(&mut self, sid: Sid, agent: String, args: String, resume: bool) {
         let id = proto::uuid_str(&sid);
+        let cmd = self.agent_profiles().into_iter().find(|a| a.id == agent).map(|a| a.command);
         let resume = resume && (matches!(agent.as_str(), "codex" | "antigravity") || conversation_exists(&agent, &id));
-        self.s.type_in(&sid, format!("{}\r", ai_cmd(&agent, &args, &id, resume)).as_bytes());
+        self.s.type_in(&sid, format!("{}\r", ai_cmd_with(&agent, cmd.as_deref(), &args, &id, resume)).as_bytes());
         self.ai.insert(sid, (agent, args));
         self.dirty = true;
     }
@@ -317,7 +324,7 @@ impl Hub {
             if dormant { out.extend_from_slice(SSH_DORMANT.as_bytes()); }
             self.pty(sid, conpty::Ev::Output(out));
             if dormant { self.quiet_exit = true; self.pty(sid, conpty::Ev::Exit(0)); self.quiet_exit = false; continue; }
-            if let Some(a) = x.agent.filter(|a| proto::AGENTS.contains(&a.as_str())) { self.start_ai(sid, a, x.args, true); }
+            if let Some(a) = x.agent.filter(|a| proto::valid_agent_id(a)) { self.start_ai(sid, a, x.args, true); }
         }
     }
     fn deliver(&mut self, outs: impl IntoIterator<Item = (ConnId, Out)>) {
@@ -454,6 +461,9 @@ impl Hub {
             Req::Create { profile_id, cols, rows, label, cwd, agent, args, resume_id, ssh } => {
                 let cwd = cwd.map(PathBuf::from);
                 if cwd.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) { return Err(auth::Error::NotFound); }
+                if let Some(ref a) = agent && !self.agent_known(a) {
+                    return Err(auth::Error::InvalidMessage);
+                }
                 // `resume_id`: mesmo id da sessão encerrada; o CLI retoma a conversa (`--resume`). Id ainda vivo é INVALID_MESSAGE.
                 let sid = match ssh {
                     Some(t) => self.open_ssh(resume_id, t, cwd, label, cols, rows, now)?,
@@ -462,7 +472,8 @@ impl Hub {
                 if let Some(a) = agent { self.start_ai(sid, a, args.unwrap_or_default(), resume_id.is_some()); self.note_agent(&sid); self.save(); }
                 json!({"type":"session_create_ok","session_id":proto::uuid_str(&sid)})
             }
-            Req::List { info } => json!({"type":"session_list_ok","sessions":self.s.list().into_iter().map(|mut x| {
+            Req::List { info } => {
+                let mut res = json!({"type":"session_list_ok","sessions":self.s.list().into_iter().map(|mut x| {
                     // Pasta e git vão na lista: o card mostra e copia (campos opcionais, celular ignora).
                     if !info { return x; }
                     let sid = auth::uuid_bytes(x["session_id"].as_str().unwrap_or_default());
@@ -476,7 +487,10 @@ impl Hub {
                     }
                     x
                 }).collect::<Vec<_>>(),
-                "profiles":self.profiles.iter().map(|(id, p)| json!({"profile_id":id,"label":p.label})).collect::<Vec<_>>()}),
+                "profiles":self.profiles.iter().map(|(id, p)| json!({"profile_id":id,"label":p.label})).collect::<Vec<_>>()});
+                if info { res["agents"] = serde_json::to_value(self.agent_profiles()).unwrap_or_default(); }
+                res
+            }
             Req::Attach { session_id, from_offset, size } => {
                 let (ok, mut outs) = self.s.attach(conn, pk, session_id, from_offset, size, now)?;
                 self.sync(&session_id);
@@ -531,7 +545,7 @@ impl Hub {
                 if !self.ai.contains_key(&session_id) {
                     let a = p.saved_agents().into_iter().find(|a| a.session_id == session_id).ok_or(auth::Error::NotFound)?;
                     // Mesmas regras do `session_create`: o registro vem do disco, não do proto.
-                    if !proto::AGENTS.contains(&a.agent.as_str()) || !proto::valid_args(&a.args) { return Err(auth::Error::InvalidMessage); }
+                    if !self.agent_known(&a.agent) || !proto::valid_args(&a.args) { return Err(auth::Error::InvalidMessage); }
                     let cwd = a.cwd.map(PathBuf::from).filter(|d| d.is_dir());
                     let label = Some(a.label).filter(|l| !l.is_empty()).map(|l| l.chars().take(64).collect());
                     let profile = pick(a.profile_id.as_deref())?;
@@ -545,7 +559,8 @@ impl Hub {
                 extras::session_ok("agent_resume_ok", &session_id)
             }
             X::AgentCreate { agent, args, cwd, label, cols, rows } => {
-                // Mesmas regras do `session_create` com agente (já validados no parse): pasta absoluta que existe.
+                // Mesmas regras do `session_create` com agente: agente conhecido/cadastrado e pasta absoluta que existe.
+                if !self.agent_known(&agent) { return Err(auth::Error::InvalidMessage); }
                 let dir = cwd.as_ref().map(PathBuf::from);
                 if dir.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) { return Err(auth::Error::NotFound); }
                 let label = label.unwrap_or_else(|| extras::agent_label(cwd.as_deref()));
@@ -611,7 +626,12 @@ impl Hub {
                 extras::ssh_key_list_ok(&root.to_string_lossy(), &shown, &dirs, &keys)
             }
             X::AgentDefaultGet => extras::agent_default_ok(p.agent_default().as_ref()),
-            X::AgentArgs(agent) => extras::agent_args_ok(&agent, &p.agent_args_used(&agent), agent_installed(&agent)),
+            X::AgentArgs(agent) => {
+                let found = self.agent_profiles().into_iter().find(|a| a.id == agent);
+                let custom: Option<Vec<(String, String)>> = found.as_ref().map(|a| a.options.iter().map(|o| (o.value.clone(), o.label.clone())).collect());
+                let inst = found.as_ref().map_or_else(|| agent_installed(&agent), |a| appdata::settings::cmd_installed(&a.command));
+                extras::agent_args_ok_with(&agent, &p.agent_args_used(&agent), inst, custom.as_deref())
+            }
             X::AgentDefaultSet(d) => { p.agent_default_save(&d).map_err(|c| extras::code(&c))?; extras::empty_ok("agent_default_set_ok") }
             X::AgentIconGet(a) => extras::agent_icon_ok(&a, p.agent_icon(&a).as_deref()),
             X::AgentIconSet { agent, image } => { p.agent_icon_save(&agent, image.as_deref()).map_err(|c| extras::code(&c))?; extras::empty_ok("agent_icon_set_ok") }
@@ -747,17 +767,20 @@ fn conversation_exists(agent: &str, id: &str) -> bool {
 /// Linha digitada no shell para iniciar/retomar o agente. `args` já validado no proto (sem metacaracteres de shell).
 // ponytail: codex não aceita id na criação; retoma a última conversa da pasta (`resume --last`).
 // ponytail: antigravity (`agy`) também não recebe id; `--continue` retoma a última da pasta, não a exata.
-fn ai_cmd(agent: &str, args: &str, id: &str, resume: bool) -> String {
+fn ai_cmd_with(agent: &str, command: Option<&str>, args: &str, id: &str, resume: bool) -> String {
     let base = match (agent, resume) {
-        ("antigravity", false) => "agy".to_owned(),
-        ("antigravity", true) => "agy --continue".to_owned(),
-        ("codex", false) => "codex".to_owned(),
-        ("codex", true) => "codex resume --last".to_owned(),
-        (a, false) => format!("{a} --session-id {id}"),
-        (a, true) => format!("{a} --resume {id}"),
+        ("antigravity", false) => command.unwrap_or("agy").to_owned(),
+        ("antigravity", true) => format!("{} --continue", command.unwrap_or("agy")),
+        ("codex", false) => command.unwrap_or("codex").to_owned(),
+        ("codex", true) => format!("{} resume --last", command.unwrap_or("codex")),
+        ("claude" | "openclaude", false) => format!("{} --session-id {id}", command.unwrap_or(agent)),
+        ("claude" | "openclaude", true) => format!("{} --resume {id}", command.unwrap_or(agent)),
+        (_, _) => command.unwrap_or(agent).to_owned(),
     };
     if args.trim().is_empty() { base } else { format!("{base} {}", args.trim()) }
 }
+#[cfg(test)]
+fn ai_cmd(agent: &str, args: &str, id: &str, resume: bool) -> String { ai_cmd_with(agent, None, args, id, resume) }
 #[test]
 fn ai_cmd_resume() {
     assert_eq!(ai_cmd("claude", " --model x ", "u1", false), "claude --session-id u1 --model x");
@@ -765,6 +788,8 @@ fn ai_cmd_resume() {
     assert_eq!(ai_cmd("codex", "", "u1", true), "codex resume --last");
     assert_eq!(ai_cmd("antigravity", "--mode plan", "u1", false), "agy --mode plan");
     assert_eq!(ai_cmd("antigravity", "", "u1", true), "agy --continue");
+    assert_eq!(ai_cmd_with("gemini", Some("gemini"), "--yolo", "u1", false), "gemini --yolo");
+    assert_eq!(ai_cmd_with("gemini", Some("gemini"), "", "u1", true), "gemini");
     let s: Saved = serde_json::from_str(r#"{"id":"a","profile":"p","label":"","cwd":null,"cols":1,"rows":1,"tail":""}"#).unwrap();
     assert_eq!((s.agent, s.args), (None, String::new()));
 }

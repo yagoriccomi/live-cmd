@@ -8,10 +8,12 @@ export default async (h) => {
           const show = (conn) => profileMenu($("local-new"), conn);
           hasAntigravity = async (conn) => { calls.push(conn); return conn === LOCAL; };
           conns["e2e-menu"] = { profiles: [] };
+          // Host novo: o menu segue a lista de agentes do host, sem detectar agy.
           await show(LOCAL);
-          const installed = read();
+          const local = read() === conns[LOCAL].agents.some(a => a.label === "Antigravity");
+          // Host antigo (sem agents): Antigravity só com agy no PATH do host.
           await show("e2e-menu");
-          return { installed, missing: read(), calls };
+          return { local, missing: read(), calls };
         } finally {
           hasAntigravity = detect;
           delete conns["e2e-menu"];
@@ -21,5 +23,5 @@ export default async (h) => {
     }
     return window.__agentMenuResult;
   `);
-  h.eq(results, { calls: ["local", "e2e-menu"], installed: true, missing: false }, "Antigravity no menu conforme o host");
+  h.eq(results, { calls: ["e2e-menu"], local: true, missing: false }, "Antigravity no menu conforme o host");
 };

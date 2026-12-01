@@ -635,13 +635,13 @@
     },
     {
       "body": {
-        "agent": "bash",
+        "agent": "bad agent",
         "api": 1,
         "cols": 80,
         "rows": 24,
         "type": "agent_create"
       },
-      "name": "create_agente_desconhecido",
+      "name": "create_agente_invalido",
       "result": "INVALID_MESSAGE"
     },
     {
@@ -882,11 +882,11 @@
     },
     {
       "body": {
-        "agent": "bash",
+        "agent": "bad agent",
         "api": 1,
         "type": "agent_default_set"
       },
-      "name": "padrao_agente_desconhecido",
+      "name": "padrao_agente_invalido",
       "result": "INVALID_MESSAGE"
     },
     {
