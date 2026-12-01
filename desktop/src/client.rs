@@ -900,6 +900,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Sem cap `zstd`: host anuncia capacidades sem `zstd`; cliente envia e recebe bruto (sem compressão) ponta a ponta.
+    #[test]
+    fn remote_raw_without_zstd_cap() {
+        use std::sync::atomic::Ordering::Relaxed;
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { crate::extras::NO_ZSTD_CAP.store(false, Relaxed); } }
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        crate::extras::NO_ZSTD_CAP.store(true, Relaxed);
+        let _reset = Reset;
+        crate::tests::fdir();
+        let (h, dir) = host("nozstd");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let otk = h.issue_otk(Instant::now()).unwrap();
+        let (on, rx) = events();
+        let c = Client::remote_with(SigningKey::from_bytes(&[36; 32]), RemotePin { host_pk: h.pk(), room: ROOM.into(), server }, Some(otk), on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        let z = c.caps().iter().any(|x| x == "zstd");
+        assert!(!z);
+        let (src, dst) = (dir.join("raw.txt"), dir.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let data = b"linha compressivel ".repeat(20_000);
+        std::fs::write(&src, &data).unwrap();
+        let up = c.upload_stream(&Client::new_fid().unwrap(), false, z, &src, dst.to_str(), None, None, Arc::new(|_, _| true), None).unwrap();
+        assert!(std::fs::read(dst.join("raw.txt")).unwrap() == data);
+        let back = dir.join("back.part");
+        c.download(up.as_deref().unwrap_or(dst.join("raw.txt").to_str().unwrap()), &back, z, Arc::new(|_, _| true)).unwrap();
+        assert!(std::fs::read(&back).unwrap() == data);
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// OTK errada: o host recusa e o cliente para sem nova tentativa, com o código C2.
     #[test]
     fn remote_bad_otk_stops_with_code() {

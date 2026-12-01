@@ -33,7 +33,16 @@ pub const CAPS: [&str; 14] = ["agents", "ssh", "history", "folders", "ssh_keys",
 pub const CAPS_PROBE: &str = "00000000-0000-4000-8000-000000000001";
 /// `session_attach` para [`CAPS_PROBE`]? (Antes de ir ao hub: nunca anexa nada.)
 pub fn is_caps_probe(sid: &[u8; 16]) -> bool { crate::auth::uuid_bytes(CAPS_PROBE).as_ref() == Some(sid) }
-pub fn caps_ok() -> Value { json!({"type": "caps_ok", "api": API, "caps": CAPS}) }
+#[cfg(test)]
+pub(crate) static NO_ZSTD_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn caps_ok() -> Value {
+    #[cfg(test)]
+    if NO_ZSTD_CAP.load(std::sync::atomic::Ordering::Relaxed) {
+        let caps: Vec<&str> = CAPS.into_iter().filter(|&x| x != "zstd").collect();
+        return json!({"type": "caps_ok", "api": API, "caps": caps});
+    }
+    json!({"type": "caps_ok", "api": API, "caps": CAPS})
+}
 /// Teto de itens por resposta e de bytes do corpo (a mensagem inteira não passa de 65536).
 pub const MAX_ITEMS: usize = 200;
 const MAX_BODY: usize = 60_000;
