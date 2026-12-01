@@ -1,5 +1,6 @@
-// Links clicáveis (F2): URL http(s) e caminho Windows na linha da tela.
-const LINK_RE = /https?:\/\/[^\s"'<>`]+|[A-Za-z]:\\[^\s"'<>|*?]*/g;
+// Links clicáveis (F2): URL http(s), caminho Windows e caminho POSIX absoluto (033) na linha da tela.
+// POSIX: "/" sem letra, "/", ":" ou "." antes (fora "//" de URL e "a/b" relativo) e com 2+ partes.
+const LINK_RE = /https?:\/\/[^\s"'<>`]+|[A-Za-z]:\\[^\s"'<>|*?]*|(?<![\w/:.~-])\/[\w.~-]+\/[^\s"'<>`|]*/g;
 /** Link que cobre a coluna `i` de `text`, ou null. Tira pontuação final. */
 function linkAt(text, i) {
   for (const m of text.matchAll(LINK_RE)) {

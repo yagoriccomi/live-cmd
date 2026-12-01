@@ -11,7 +11,7 @@ mod screen;
 mod session;
 pub mod stats;
 pub mod ssh;
-pub use client::{Client, ClientEvent, RemotePin, parse_pair_link};
+pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link};
 pub use screen::cursor_line;
 pub use proto::{AGENTS, valid_args};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, LazyLock, Mutex, MutexGuard, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};

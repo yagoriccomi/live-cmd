@@ -40,11 +40,12 @@ const lastEnter = {};     // chave → hora do último Enter (item 9)
 // Mede a célula no #screen e guarda: com o painel esquerdo oculto (maximizado o direito) vale a última medida.
 let cellW = 8;
 function size(s = $("screen")) {
-  const m = $("measure").getBoundingClientRect(), cs = getComputedStyle(s);
-  if (m.width) cellW = m.width / 10;
+  const m = getComputedStyle($("measure")), cs = getComputedStyle(s);
+  const width = parseFloat(m.width);
+  if (width) cellW = width / 10;
   const w = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const h = s.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-  const lh = parseFloat(cs.lineHeight) || m.height || 16;
+  const lh = parseFloat(cs.lineHeight) || parseFloat(m.height) || 16;
   return { cols: Math.max(20, Math.min(1000, Math.floor(w / cellW))), rows: Math.max(5, Math.min(1000, Math.floor(h / lh))) };
 }
 
@@ -142,7 +143,8 @@ function renderTabs() {
     x.title = "Fechar aba (Ctrl+Shift+W)";
     x.onclick = (e) => { e.stopPropagation(); closeTab(t.key, true); };
     b.append(x);
-    b.onclick = () => { if (t.key !== active) activate(t.key); };
+    // Clique deixa o foco na guia (F2/Delete dela funcionam); Enter ou clique no terminal levam ao PTY.
+    b.onclick = () => { if (t.key !== active) activate(t.key, false); $("tabs").querySelector(`[data-key="${CSS.escape(t.key)}"]`)?.focus(); };
     // Botão do meio: sem preventDefault no mousedown o WebView2 entra em autoscroll e o auxclick some.
     b.onmousedown = (e) => { if (e.button === 1) e.preventDefault(); };
     b.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.key, true); } };
@@ -154,17 +156,25 @@ function renderTabs() {
   renderSidebar();
 }
 
-/** Reordena (#27): solta antes ou depois da guia alvo conforme a metade; sem alvo, vai para o fim. Só a ordem das guias muda. */
+/** Reordena (#27, 021): com `x`, a guia cai onde está o cursor (antes da 1ª guia cujo centro passa de x);
+ * sem `x`, antes de `to` (ou no fim). As guias deslizam até o lugar novo (FLIP). */
 function moveTab(from, to, x) {
   const i = tabs.findIndex((t) => t.key === from);
   if (i < 0 || from === to) return;
+  const bar = $("tabs"), at = (k) => bar.querySelector(`[data-key="${CSS.escape(k)}"]`);
   const [m] = tabs.splice(i, 1);
-  const b = to && $("tabs").querySelector(`[data-key="${CSS.escape(to)}"]`);
-  let j = to ? tabs.findIndex((t) => t.key === to) : -1;
+  let j = x != null ? tabs.findIndex((t) => { const r = at(t.key)?.getBoundingClientRect(); return r && x < r.left + r.width / 2; })
+    : to ? tabs.findIndex((t) => t.key === to) : -1;
   if (j < 0) j = tabs.length;
-  else if (b && x != null) { const r = b.getBoundingClientRect(); if (x > r.left + r.width / 2) j++; }
   tabs.splice(j, 0, m);
+  if (j === i) return;
+  const before = new Map(tabs.map((t) => [t.key, at(t.key)?.getBoundingClientRect().left]));
   renderTabs();
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const [k, l] of before) {
+    const b = at(k), dx = l != null && b ? l - b.getBoundingClientRect().left : 0;
+    if (dx) b.animate([{ transform: `translateX(${dx}px)` }, { transform: "none" }], { duration: 180, easing: "ease-out" });
+  }
 }
 // Roda do mouse rola as guias na horizontal (#43).
 $("tabs").addEventListener("wheel", (e) => { if (!e.deltaY) return; e.preventDefault(); $("tabs").scrollLeft += e.deltaY; }, { passive: false });
@@ -467,6 +477,7 @@ function activate(key, focus = true) {
   busy.delete(key);
   if (t?.split) busy.delete(t.split.key);
   renderTabs();
+  syncTree(); // 033: árvore aberta/fechada por aba
   draw(key);
   if (t?.split) draw(t.split.key, $("screen2"));
   updateBanner();
@@ -480,7 +491,7 @@ function titleOf(conn, s) {
   return conn === LOCAL ? label : `${conns[conn].name} · ${label}`;
 }
 
-async function openSession(conn, s) {
+async function openSession(conn, s, focus = true) {
   const key = conn + "/" + s.session_id;
   // Sessão que já é painel dividido de uma aba: vai para essa aba, sem aba duplicada.
   const host = tabs.find((t) => t.split?.key === key);
@@ -493,7 +504,7 @@ async function openSession(conn, s) {
     tabs.push({ key, conn, sid: s.session_id, label: s.label, title: titleOf(conn, s), exited: ok.state === "exited" ? ok.exit_code ?? 0 : null });
     window.histMeta?.(conn, s);
   }
-  activate(key);
+  activate(key, focus);
 }
 
 async function closeTab(key, ask = false) {
@@ -581,9 +592,8 @@ setInterval(async () => {
 
 // Tipo da sessão só para o visual (ícone e filtro da lista): agente, SSH ou shell, pelo rótulo.
 const KIND_ICON = { agent: "✦", ssh: "⇄", shell: "›_" };
-// Ícone redondo do agente (#40, #41): logo empacotado, senão imagem enviada ao host, senão a inicial.
-// ponytail: sem logos oficiais no repo; ponha o arquivo em ui/ e o nome aqui (ex.: claude: "claude.png").
-const AGENT_LOGO = {};
+// Ícone redondo do agente (#40, #41): imagem enviada ao host, senão logo oficial empacotado, senão a inicial.
+const AGENT_LOGO = { claude: "agentes/claude.svg", codex: "agentes/codex.svg", antigravity: "agentes/antigravity.png" };
 const agentIcons = new Map(); // "conn|agente" -> Promise<data URL | null>
 function agentIcon(conn, agent) {
   const i = el("span", "ag-ico", (agent || "?")[0].toUpperCase());
@@ -592,7 +602,7 @@ function agentIcon(conn, agent) {
   i.style.backgroundColor = `hsl(${[...(agent || "?")].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 60% 40%)`;
   i.style.color = "#fff";
   const k = conn + "|" + agent;
-  if (!agentIcons.has(k)) agentIcons.set(k, AGENT_LOGO[agent] ? Promise.resolve(AGENT_LOGO[agent]) : invoke("agent_icon_get", { conn, agent }).catch(() => null));
+  if (!agentIcons.has(k)) agentIcons.set(k, invoke("agent_icon_get", { conn, agent }).catch(() => null).then((u) => u || AGENT_LOGO[agent] || null));
   agentIcons.get(k).then((u) => { if (u) { i.textContent = ""; i.style.backgroundImage = `url("${u}")`; } });
   return i;
 }
@@ -649,7 +659,8 @@ function sessionItem(conn, s) {
   b.append(tile, txt, st);
   b.firstChild.setAttribute("aria-hidden", "true");
   if (busy.has(key)) b.append(actDot());
-  b.onclick = () => openSession(conn, s);
+  // Clique deixa o foco no card (F2 renomeia); Enter no card abre com foco no terminal (itemKey).
+  b.onclick = (e) => openSession(conn, s, !e.detail).then(() => e.detail && $("sidebar").querySelector(`[data-key="${CSS.escape(conn + "/" + s.session_id)}"]`)?.focus());
   b.oncontextmenu = (e) => { e.preventDefault(); menu(b, cardMenu(conn, s, name, b, cwd, git)); };
   b.onkeydown = (e) => {
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); b.oncontextmenu(e); }
@@ -676,6 +687,7 @@ function cardMenu(conn, s, name, b, cwd, git) {
     ["Copiar caminho", cwd && (() => copy(cwd)), "", "⧉"],
     ["Copiar nome da branch", git?.branch && (() => copy(git.branch)), "", "⎇"],
     ["Iniciar agente aqui", () => newAi(conn, cwd), "", "🤖"],
+    ["Arquivos…", () => invoke("xfer_window", { tab: { conn, sid: s.session_id, ssh: sshOf({ conn, sid: s.session_id }) ?? null } }).catch((e) => banner(`Explorador indisponível: ${msg(e)}`, "err")), "", "🗂"],
     "#Organizar",
     ["Mover para grupo…", () => { let n = 1; while (Object.values(L.group).includes("Grupo " + n)) n++; menu(b, [...groups.map((x) => [baseName(x) || x, () => move(x)]), ["Novo grupo", () => move("Grupo " + n)]]); }, "", "▤"],
     "#Perigo",
@@ -748,22 +760,50 @@ function dropTarget(node, conn, key, before) {
     ids.splice(at < 0 ? ids.length : at, 0, sid);
     L.order = ids;
     saveSideOrder(conn);
-    renderSidebar();
+    flipSidebar();
   };
 }
 function sorted(conn, list) {
   const o = layoutOf(conn).order, i = (s) => { const n = o.indexOf(s.session_id); return n < 0 ? 1e9 : n; };
   return [...list].sort((a, b) => i(a) - i(b));
 }
+// 017: redesenha a lista e desliza os cards do lugar antigo ao novo (FLIP); sem animação com movimento reduzido.
+function flipSidebar() {
+  const at = () => new Map([...$("sidebar").querySelectorAll("button[data-key], .group-h")].map((b) => [b.dataset.key || "g:" + b.title, b]));
+  const before = new Map([...at()].map(([k, b]) => [k, b.getBoundingClientRect().top]));
+  renderSidebar();
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const [k, b] of at()) {
+    const dy = before.has(k) ? before.get(k) - b.getBoundingClientRect().top : 0;
+    if (dy) b.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 180, easing: "ease-out" });
+  }
+}
+// 017: menu do grupo. Excluir só tira o agrupamento: os cards vão para "Sem grupo", as sessões seguem vivas.
+function groupMenu(conn, g, keys, h) {
+  const L = layoutOf(conn), mine = () => conns[conn].sessions.filter((s) => groupKey(conn, s) === g);
+  const save = () => { saveSideOrder(conn); flipSidebar(); };
+  const shift = (d) => { const o = [...keys], i = o.indexOf(g); o.splice(i, 1); o.splice(i + d, 0, g); L.gorder = o; save(); };
+  const i = keys.indexOf(g);
+  return [["Renomear", () => editInline(h, baseName(g) || g, (v) => {
+      for (const s of mine()) L.group[s.session_id] = v;
+      if (L.pinned === g) L.pinned = v;
+      L.gorder = keys.map((x) => (x === g ? v : x)); save();
+    })],
+    ...(i > 0 ? [["Mover para cima", () => shift(-1)]] : []),
+    ...(i < keys.length - 1 ? [["Mover para baixo", () => shift(1)]] : []),
+    [L.pinned === g ? "Desafixar" : "Fixar no topo", () => { L.pinned = L.pinned === g ? null : g; save(); }],
+    ...(g === "Sem grupo" ? [] : [["Excluir grupo", () => { for (const s of mine()) L.group[s.session_id] = "Sem grupo"; if (L.pinned === g) L.pinned = null; save(); }]])];
+}
 // Cards agrupados; grupo fixo no topo; zona final cria grupo manual.
 function groupedItems(conn, list) {
   const L = layoutOf(conn), groups = new Map();
   for (const s of sorted(conn, list)) { const g = groupKey(conn, s); groups.set(g, [...(groups.get(g) || []), s]); }
-  const keys = [...groups.keys()].sort((a, b) => (b === L.pinned) - (a === L.pinned));
+  const go = L.gorder || [], gi = (g) => { const n = go.indexOf(g); return n < 0 ? 1e9 : n; };
+  const keys = [...groups.keys()].sort((a, b) => (b === L.pinned) - (a === L.pinned) || gi(a) - gi(b));
   const out = keys.map((g) => {
     const li = el("li", "sess-group"), h = el("button", "group-h small", (g === L.pinned ? "📌 " : "") + (baseName(g) || g)), ul = el("ul", "cards");
     h.type = "button"; h.title = g;
-    h.oncontextmenu = (e) => { e.preventDefault(); menu(h, [[L.pinned === g ? "Desafixar" : "Fixar no topo", () => { L.pinned = L.pinned === g ? null : g; saveSideOrder(conn); renderSidebar(); }]]); };
+    h.oncontextmenu = (e) => { e.preventDefault(); menu(h, groupMenu(conn, g, keys, h)); };
     h.onkeydown = (e) => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); h.oncontextmenu(e); } };
     dropTarget(h, conn, () => g, null);
     ul.append(...groups.get(g).map((s) => sessionItem(conn, s)));
@@ -927,6 +967,7 @@ async function endSession(conn, s) {
   const label = s.label || "Terminal";
   if (!await ask(`Encerrar ${label}?`, "Programas rodando nele serão fechados.", "Encerrar sessão")) return;
   try { await invoke("term_close", { conn, sessionId: s.session_id }); } catch (e) { banner(msg(e), "err"); }
+  invoke("xfer_open_cleanup", { tab: xferTab({ conn, sid: s.session_id }) }).catch(() => {});
   refresh(conn);
 }
 
@@ -1034,7 +1075,7 @@ function exportOut(t, text) {
 }
 listen("term-exited", ({ payload }) => {
   const t = allRecs().find((t) => t.key === payload.key);
-  if (t) { t.exited = payload.code; if (t === target()) updateBanner(); paintSplit(); }
+  if (t) { t.exited = payload.code; if (t === target()) updateBanner(); paintSplit(); invoke("xfer_open_cleanup", { tab: xferTab(t) }).catch(() => {}); } // 034: cópias temporárias da aba
   // Encerrar o terminal fecha a guia dele (#31); no dividido, só o painel.
   const host = tabs.find((x) => x.key === payload.key || x.split?.key === payload.key);
   if (host) {
@@ -1113,7 +1154,7 @@ const termKey = (e) => {
   if (e.isComposing || e.key === "Process" || e.key === "Dead") return;
   if (paneKey(e) || screenKey(e)) return;
   // Exceções da regra #23: ficam com o app mesmo com o terminal em foco. F5 vai ao programa (#26).
-  if (e.ctrlKey && e.shiftKey && ["C", "V", "T", "W", "F6", "B", "R"].includes(e.key.length === 1 ? e.key.toUpperCase() : e.key)) return;
+  if (e.ctrlKey && e.shiftKey && ["C", "V", "T", "W", "F6", "B", "R", "E"].includes(e.key.length === 1 ? e.key.toUpperCase() : e.key)) return;
   if (e.ctrlKey && e.key === "Tab") return;
   if (e.key === "F11") return;
   const z = zoomDir(e);
@@ -1172,9 +1213,10 @@ document.addEventListener("keydown", (e) => {
     const i = tabs.findIndex((t) => t.key === active);
     if (tabs.length) activate(tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].key);
   }
+  else if (e.ctrlKey && e.shiftKey && !e.altKey && k === "E") { e.preventDefault(); toggleTree(); } // 033
   else if (e.ctrlKey && e.shiftKey && !e.altKey && k === "B") {
     e.preventDefault();
-    $("fold-side").click();
+    toggleSide();
     const c = $("layout").classList.contains("collapsed");
     if (c && $("sidebar").contains(document.activeElement)) $("screen").focus();
   }
@@ -1221,9 +1263,14 @@ function redraw() {
   const t = activeTab();
   if (!t) return;
   const inTerm = !!document.activeElement?.closest?.(".terminal");
-  if (!inTerm || !focusPane || !t.split) draw(t.key, $("screen"));
-  if (t.split && (!inTerm || focusPane)) draw(t.split.key, $("screen2"));
-  resizeActive();
+  // Reanexa: o servidor manda a tela inteira de novo no tamanho atual (o cache local pode estar velho).
+  const again = (r, s) => {
+    if (r.exited != null) return draw(r.key, s);
+    const { cols, rows } = size(s);
+    invoke("term_attach", { conn: r.conn, sessionId: r.sid, cols, rows }).catch((e) => banner(msg(e), "err"));
+  };
+  if (!inTerm || !focusPane || !t.split) again(t, $("screen"));
+  if (t.split && (!inTerm || focusPane)) again(t.split, $("screen2"));
 }
 // Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0, normal e numpad: 1, -1, 0 ou null.
 function zoomDir(e) {
@@ -1310,7 +1357,8 @@ for (const s of [$("screen"), $("screen2")]) {
       const rs = rowsEl(s), off = screens[t?.key]?.off || 0, lo = Math.min(drag.anchor, drag.focus), hi = Math.max(drag.anchor, drag.focus);
       rs.forEach((r, i) => { const k = off + rs.length - 1 - i; r.classList.toggle("sel-row", k >= lo && k <= hi); });
     };
-    const move = (ev) => { y = ev.clientY; if (drag.focus != null) { drag.focus = fromEnd(Math.min(Math.max(y, s.getBoundingClientRect().top), s.getBoundingClientRect().bottom - 1)); paint(); } };
+    // Soltar fora da janela não gera mouseup; o primeiro mousemove sem o botão esquerdo encerra a seleção.
+    const move = (ev) => { if (!(ev.buttons & 1)) return selecting.delete(s); y = ev.clientY; if (drag.focus != null) { drag.focus = fromEnd(Math.min(Math.max(y, s.getBoundingClientRect().top), s.getBoundingClientRect().bottom - 1)); paint(); } };
     const tick = () => {
       if (!selecting.has(s)) {
         removeEventListener("mousemove", move);
@@ -1432,7 +1480,10 @@ function foldToggle(btn, apply, key) {
   set(on);
   btn.onclick = () => set(btn.getAttribute("aria-pressed") !== "true");
 }
-foldToggle($("fold-side"), (on) => $("layout").classList.toggle("collapsed", on), "fold-side");
+// 016: sem botão; Ctrl+Shift+B e o segundo clique no ícone ativo do trilho invertem o menu.
+const sideFake = document.createElement("button");
+foldToggle(sideFake, (on) => $("layout").classList.toggle("collapsed", on), "fold-side");
+window.toggleSide = () => sideFake.click();
 foldToggle($("fold-top"), (on) => { $("hero").hidden = on; $("stats").hidden = on; }, "fold-top");
 
 // Fonte: Ctrl+roda, Ctrl+=/-/0; salva por PC no localStorage e recalcula cols/rows.
@@ -1510,12 +1561,28 @@ for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("click", (e)
   if (!link) return;
   e.preventDefault();
   const op = window.__TAURI__.opener;
-  (/^https?:/.test(link) ? op.openUrl(link) : op.revealItemInDir(link)).catch(() => banner(msg("NOT_FOUND"), "err"));
+  if (/^https?:/.test(link)) return op.openUrl(link).catch(() => banner(msg("NOT_FOUND"), "err"));
+  const t = target();
+  if (!t || t.conn === LOCAL && !sshOf(t)) return op.revealItemInDir(link).catch(() => banner(msg("NOT_FOUND"), "err"));
+  // 034: remoto baixa para %TEMP%/live-cmd/<host>/<aba> e abre; executável/script só mostra a pasta.
+  banner(`Baixando ${link}…`);
+  invoke("xfer_open_remote", { tab: xferTab(t), path: link }).then((r) => {
+    if (r.opened) return banner("");
+    banner("Arquivo executável não abre direto: mostrando a pasta.", "warn");
+    return op.revealItemInDir(r.path);
+  }).catch((e) => banner(e === "NOT_FOUND" ? `Não existe no servidor: ${link}` : String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : `Não abriu ${link}: ${msg(e)}`, "err"));
 });
 for (const scr of [$("screen"), $("screen2")]) scr.addEventListener("mousemove", (e) => scr.classList.toggle("ctrl", e.ctrlKey));
 
 // Arrastar arquivo(s): sessão local cola o(s) caminho(s) entre aspas; remota envia ao outro PC (pasta atual da sessão, senão a padrão do host).
-window.__TAURI__.event.listen("term-cwd", (e) => { dropCwds[e.payload.key] = e.payload.cwd || undefined; renderSidebar(); }); // #11: nome do card segue o `cd`
+// 035: histórico do explorador menciona o arquivo na aba ativa, se for da mesma máquina (chave igual a `xhist::host_key`).
+window.__TAURI__.event.listen("xfer-mention", ({ payload: { key, text } }) => {
+  const t = activeTab(), s = t && sshOf(t);
+  const k = !t ? null : s ? `ssh:${s.user || ""}@${s.host || ""}:${s.port || 22}` : t.conn === LOCAL ? "local" : `lc:${t.conn}`;
+  const m = k === key && mention(text, dropCwds[t.key]);
+  if (m) send(m, t); else banner("Abra um terminal dessa máquina para mencionar o arquivo.", "warn");
+});
+window.__TAURI__.event.listen("term-cwd",(e) => { dropCwds[e.payload.key] = e.payload.cwd || undefined; renderSidebar(); syncTree(); }); // #11: nome do card segue o `cd`
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(async ({ payload }) => {
   if (payload.type !== "drop" || !payload.paths?.length) return;
   // Solto sobre um painel: ele vira o focado e recebe o(s) arquivo(s); fora dos painéis vale o focado.
@@ -1525,29 +1592,68 @@ window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(async ({ payload })
     if (over >= 0) setFocusPane(over, false);
   }
   const t = target();
-  const ssh = sshOf(t);
-  if (ssh) {
-    // SSH: grava no servidor (<pasta>/archives ou ~/Downloads/archives) e cola os caminhos remotos.
-    const out = [];
-    for (const [i, path] of payload.paths.entries()) {
-      const name = path.split(/[\\/]/).pop();
-      banner(`Enviando ${name} ao servidor (${i + 1}/${payload.paths.length})…`);
-      try { out.push(await invoke("term_upload", { conn: t.conn, path, sessionId: t.sid, ssh, cwd: dropCwds[t.key] ?? null })); }
-      catch (e) { return banner(`Falha ao enviar ${name}: ${msg(e)}`, "err"); }
-    }
-    send(out.map((p) => `"${p}"`).join(" "), t);
-    banner(`${out.length} arquivo(s) enviado(s) ao servidor.`);
-    return pane().focus();
-  }
-  if (!t || t.conn === LOCAL) { send(payload.paths.map((p) => `"${p}"`).join(" "), t); pane().focus(); return; }
-  for (const [i, path] of payload.paths.entries()) {
-    const name = path.split(/[\\/]/).pop();
-    banner(`Enviando ${name} (${i + 1}/${payload.paths.length})…`);
-    try { await invoke("term_upload", { conn: t.conn, path, sessionId: t.sid }); }
-    catch (e) { return banner(`Falha ao enviar ${name}: ${msg(e)}`, "err"); }
-  }
-  banner(`${payload.paths.length} arquivo(s) enviado(s) para ${dropCwds[t.key] ? dropCwds[t.key].replace(/[\\/]+$/, "") + "\\archives" : "Downloads\\archives no outro PC"}.`);
+  if (t) await dropSend(t, payload.paths);
 });
+
+// 030: soltar envia pela fila do xfer para `<pasta atual>/archives`; sem pasta atual, a pessoa escolhe. Nunca presume destino.
+const xferTab = (t) => ({ conn: t.conn, sid: t.sid ?? null, ssh: sshOf(t) ?? null });
+const joinDir = (d, n) => { const sep = d.startsWith("/") ? "/" : "\\"; return d.replace(/[\\/]+$/, "") + sep + n; };
+const xferJobs = {};
+listen("xfer", ({ payload: j }) => { const f = xferJobs[j.job]; if (f) f(j); });
+/** Um envio na fila: banner com progresso e Cancelar; resolve com o caminho final ou rejeita com o código de erro. */
+function xferWait(job, name) {
+  return new Promise((ok, no) => {
+    xferJobs[job] = (j) => {
+      if (j.state === "done") { delete xferJobs[job]; ok(j.final_path); }
+      else if (j.state === "error" || j.state === "canceled") { delete xferJobs[job]; no(j.state === "canceled" ? "CANCELED" : j.error); }
+      else banner(`Enviando ${name}… ${j.total ? Math.floor(100 * j.done / j.total) : 0}%`, "", [["Cancelar", () => invoke("xfer_cancel", { job })]]);
+    };
+  });
+}
+async function dropSend(t, paths) {
+  const tab = xferTab(t);
+  let base = dropCwds[t.key];
+  try { if (!base) base = await pickDir(tab); } catch (e) { return banner(String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : msg(e), "err"); }
+  if (!base) return banner("Envio cancelado: nada foi enviado.");
+  const dir = joinDir(base, "archives");
+  try {
+    const at = await invoke("xfer_list", { tab, path: base });
+    if (!at.entries.some((e) => e.dir && e.name === "archives")) await invoke("xfer_mkdir", { tab, path: dir }).catch((e) => { if (e !== "UNSUPPORTED") throw e; });
+  } catch (e) { return banner(String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : `Falha ao preparar ${dir}: ${msg(e)}`, "err"); }
+  const out = [];
+  for (const path of paths) {
+    const name = path.split(/[\\/]/).pop();
+    banner(`Enviando ${name}…`);
+    try { out.push(await xferWait(await invoke("xfer_upload", { tab, src: path, dir }), name)); }
+    catch (e) { return banner(e === "CANCELED" ? `Envio de ${name} cancelado.` : String(e).includes("NO_SFTP") ? "Nada foi enviado. " + NO_SFTP_HELP : `Falha ao enviar ${name}: ${msg(e)}`, e === "CANCELED" ? "" : "err"); }
+  }
+  send(out.map((p) => `"${p}"`).join(" "), t);
+  banner(out.length === 1 ? `Enviado: ${out[0]}` : `${out.length} itens enviados para ${dir}.`);
+  pane().focus();
+}
+/** Seletor simples de pasta (xfer_list); resolve com o caminho escolhido ou null. */
+function pickDir(tab) {
+  return new Promise((done, fail) => {
+    const sc = $("pick-scrim"), ul = $("pick-l"), opener = document.activeElement;
+    let cur = null;
+    const end = (v) => { sc.hidden = true; opener?.focus(); done(v); };
+    const go = async (p) => {
+      let r;
+      try { r = await invoke("xfer_list", { tab, path: p }); } catch (e) { if (cur === null) { sc.hidden = true; return fail(e); } return banner(msg(e), "err"); }
+      cur = r.path; $("pick-p").textContent = cur;
+      ul.replaceChildren(...[{ name: "..", dir: true }, ...r.entries.filter((e) => e.dir).sort((a, b) => a.name.localeCompare(b.name))].map((e) => {
+        const b = el("button", "tree-item dir", "📁 " + e.name); b.type = "button";
+        b.onclick = () => go(e.name === ".." ? cur.replace(/[\\/][^\\/]*[\\/]?$/, "") || "/" : joinDir(cur, e.name));
+        return el("li", null, b);
+      }));
+      if (sc.hidden) { sc.hidden = false; $("pick-cancel").focus(); }
+    };
+    $("pick-ok").onclick = () => end(cur);
+    $("pick-cancel").onclick = () => end(null);
+    trap($("pick"), () => end(null));
+    go(null);
+  });
+}
 
 // Ajuda (F1).
 const KEYS = [["Ctrl+C", "Copiar seleção (sem seleção: interrompe, ^C)"], ["Ctrl+V / Ctrl+Shift+V", "Colar"], ["Ctrl+Shift+C", "Copiar seleção"],
@@ -1557,7 +1663,7 @@ const KEYS = [["Ctrl+C", "Copiar seleção (sem seleção: interrompe, ^C)"], ["
   ["Ctrl+= / Ctrl+- / Ctrl+0", "Zoom: no terminal, a fonte de todos; fora, o app"], ["Shift+PgUp / Shift+PgDn", "Rolar o histórico (sem Shift: no shell rola, em tela cheia vai ao programa)"],
   ["Ctrl+Home / Ctrl+End", "Topo / fim do histórico"],
   ["Arrastar o divisor", "Ajustar os painéis · duplo clique volta a 50/50 · setas ajustam"],
-  ["Ctrl+Tab / Ctrl+Shift+Tab", "Próxima / aba anterior"], ["Ctrl+Shift+B", "Mostrar/ocultar lista lateral"], ["Ctrl+Shift+F6", "Ir para a lista lateral"],
+  ["Ctrl+Tab / Ctrl+Shift+Tab", "Próxima / aba anterior"], ["Ctrl+Shift+B", "Mostrar/ocultar lista lateral"], ["Ctrl+Shift+E", "Mostrar/ocultar árvore de arquivos (clique no arquivo escreve @caminho)"], ["Ctrl+Shift+F6", "Ir para a lista lateral"],
   ["Ctrl+roda do mouse", "Zoom da fonte dos terminais"], ["Roda do mouse", "Rolar histórico"],
   ["Ctrl+clique", "Abrir link ou caminho"], ["Botão direito", "Colar (com seleção: copiar)"], ["Shift+botão direito / Shift+F10 / ☰", "Menu do terminal"], ["Arrastar arquivo", "Local: cola o caminho · Remoto/SSH: envia e cola o caminho"]];
 // Atalhos remapeáveis: ação fixa, tecla editável em Configurações > Atalhos (#55; clique na tecla e pressione a nova). Salvos no localStorage.
