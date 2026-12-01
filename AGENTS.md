@@ -4,6 +4,10 @@
 
 Investigue, edite e rode testes locais sem pedir confirmação. Escolha a abordagem e siga até verificar o resultado. Consulte-me só se houver decisão de produto, risco de perder trabalho ou alteração em sistemas compartilhados. Peça aprovação antes de push ou release.
 
+## Commits
+
+Documentação e setup de skills são sempre commitados: `README.md`, `AGENTS.md`, `GLOSSARY.md`, `docs/planos/`, `docs/agents/`, `handoff/` e `tickets/`. Logs, prints e arquivos de outros trabalhos na raiz não entram.
+
 ## Agent skills
 
 ### Issue tracker
