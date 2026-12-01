@@ -3,7 +3,7 @@
 **Status: APROVADA em 2026-11-08 (answers 012) — implementação só com liberação explícita; aceite de M2 exige testes em Android e iOS reais.**
 Decisões aplicadas: `answers/2026_11_07 gerenciador-terminais-remoto 004.md`.
 
-Base: `PLANO-live-cmd.md` seção 7 (C1, C2, C3). Esta spec detalha C2 sem alterá-lo; mudanças ficam em "Desvios" (seção 9). Vocabulário: `CONTEXT.md`.
+Base: `PLANO-live-cmd.md` seção 7 (C1, C2, C3). Esta spec detalha C2 sem alterá-lo; mudanças ficam em "Desvios" (seção 9). Vocabulário: `GLOSSARY.md`.
 
 Convenções: `LP(x)` = `u32 BE len(x) || x`. `||` = concatenação. Strings em UTF-8 sem terminador. Base64url = RFC 4648 §5, sem padding. Papéis fixos: **offerer = Cliente Mobile** (ou cliente desktop), **answerer = Host**.
 

@@ -24,7 +24,7 @@ Construção de uma solução completa de acesso remoto a terminais inspirada no
 
 | Artefato | Caminho | Descrição |
 | :--- | :--- | :--- |
-| **Glossário Canônico** | `CONTEXT.md` | Termos oficiais do domínio (`Host`, `Cliente Mobile`, `Sessão PTY`, `Canal P2P`, `OTK`, `Transferência Resumível`). |
+| **Glossário Canônico** | `GLOSSARY.md` | Termos oficiais do domínio (`Host`, `Cliente Mobile`, `Sessão PTY`, `Canal P2P`, `OTK`, `Transferência Resumível`). |
 | **Decisões Tomadas** | `answers/` | 3 registros completos com todas as perguntas e respostas levantadas no processo. |
 | **Pesquisa Runtime PTY** | `pesquisas/001-runtime-pty-host.md` | Análise profunda demonstrando a superioridade de Rust + `portable-pty` sobre Go e Node.js. |
 | **Pesquisa Sinalização** | `pesquisas/002-sinalizacao-webrtc-nat.md` | Especificação da infraestrutura Cloudflare Workers + TURN 1 TB/mês a custo zero. |

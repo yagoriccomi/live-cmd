@@ -10,7 +10,7 @@ Especificação técnica e arquitetural completa do sistema de terminais remotos
 
 ## Notas
 
-- **Domínio:** Seguir rigorosamente o glossário em `CONTEXT.md` (App Desktop Unificado, Cliente Mobile, Sessão PTY, Servidor de Sinalização, Canal P2P, Transferência Resumível, OTK, Dispositivo Emparelhado, Reconexão Transparente, Notificação de Término).
+- **Domínio:** Seguir rigorosamente o glossário em `GLOSSARY.md` (App Desktop Unificado, Cliente Mobile, Sessão PTY, Servidor de Sinalização, Canal P2P, Transferência Resumível, OTK, Dispositivo Emparelhado, Reconexão Transparente, Notificação de Término).
 - **Referência:** Inspirado e aprimorado a partir do [9remote](https://github.com/decolua/9remote).
 - **Decisões base:** Registradas em `answers/2026_11_05 gerenciador-terminais-remoto 001.md`, `answers/2026_11_05 gerenciador-terminais-remoto 002.md` e `answers/2026_11_06 gerenciador-terminais-remoto 003.md`.
 - **Relatórios de Pesquisa:** Salvos em `pesquisas/`.

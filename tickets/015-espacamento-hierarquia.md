@@ -1,6 +1,6 @@
 # Ticket 015 — Espaçamento e hierarquia visual
 
-**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Feito · **Bloqueado por:** [014](014-legibilidade-aurora.md)
+**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Integrado em feat/mobile-basic, falta teste no app · **Bloqueado por:** [014](014-legibilidade-aurora.md)
 
 ## Contexto
 
