@@ -5,7 +5,7 @@ const X = window.XFER || { tab: { conn: "local" }, key: "local", start: null };
 const PC = { conn: "local" };
 const $ = (id) => document.getElementById(id);
 const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
-const MSG = { NOT_FOUND: "Pasta não encontrada.", PERMISSION_DENIED: "Sem permissão.", UNSUPPORTED: "Esta máquina não aceita isso.", CANCELED: "Cancelada.", IO_ERROR: "Falha de leitura ou escrita." };
+const MSG = { NOT_FOUND: "Pasta não encontrada.", PERMISSION_DENIED: "Sem permissão.", UNSUPPORTED: "Esta máquina não aceita isso.", CANCELED: "Cancelada.", IO_ERROR: "Falha de leitura ou escrita.", SHA_MISMATCH: "o arquivo mudou durante o envio; enviando de novo", HASH_MISMATCH: "o arquivo mudou durante o envio; enviando de novo" };
 const msg = (e) => MSG[e] || String(e);
 $("who").textContent = X.key === "local" ? "Este PC · as duas colunas são deste PC" : X.key;
 
@@ -113,7 +113,7 @@ async function render() {
     if (!jobs.size) { out.textContent = "Nenhuma transferência em andamento. Arraste um item de uma coluna para a outra."; return; }
     out.replaceChildren(...[...jobs].reverse().map(([id, j]) => {
       const row = document.createElement("div"); row.className = "row";
-      const st = j.state === "done" ? "concluída" : j.state === "error" ? msg(j.error) : j.state === "canceled" ? "cancelada" : `${size(j.done)} de ${size(j.total)}`;
+      const st = j.state === "done" ? "concluída" : j.state === "error" ? msg(j.error) : j.state === "canceled" ? "cancelada" : j.status || `${size(j.done)} de ${size(j.total)}`;
       row.innerHTML = `<span class="n"></span><progress max="${j.total || 1}" value="${j.state === "done" ? j.total || 1 : j.done}"></progress><span class="s"></span>`;
       row.querySelector(".n").textContent = j.name;
       row.querySelector(".s").textContent = st;
