@@ -83,44 +83,45 @@ impl ConPty {
     fn running(&self) -> bool { unsafe { WaitForSingleObject(raw(&self.process), 0) != WAIT_OBJECT_0 } }
 }
 
-/// Setas/Home/End viram win32-input-mode (o ConPTY sempre liga `?9001h`): programas que leem teclas cruas
-/// (ssh.exe) recebem VK de verdade. Em VT puro chegam ESC, `[`, `A` soltos e o lado remoto vê `[A`.
+/// Teclas nomeadas viram win32-input-mode (o ConPTY sempre liga `?9001h`): quem lê eventos (PSReadLine, cmd)
+/// recebe VK de verdade e quem lê VT (ssh.exe, node) recebe a sequência que o ConPTY regenera a partir do VK.
+/// Em VT puro o ConPTY separa o ESC do resto e o programa vê `[3~` solto.
 fn win32_key(d: &[u8]) -> Option<Vec<u8>> {
     // ESC sozinho: o ConPTY espera o resto de uma sequência e o programa nunca vê a tecla.
     if d == b"\x1b" { return Some(b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".to_vec()); }
-    let k = match d { [0x1b, b'[' | b'O', k] => *k, _ => 0 };
-    let Some((vk, sc)) = (match k { b'A' => Some((38, 72)), b'B' => Some((40, 80)), b'C' => Some((39, 77)), b'D' => Some((37, 75)), b'H' => Some((36, 71)), b'F' => Some((35, 79)), _ => None }) else {
-        // Demais sequências (Del `ESC[3~`, PgUp/PgDn, F-keys, colagem `ESC[200~`): em VT puro o ConPTY come o ESC
-        // e o ssh.exe vê só `[3~`. Vira um evento de tecla por caractere; ESC vai como VK_ESCAPE, o resto pelo uChar.
-        if !d.contains(&0x1b) { return None; }
-        let s = String::from_utf8_lossy(d);
-        let mut o = String::new();
-        for u in s.encode_utf16() {
-            let (vk, sc) = if u == 0x1b { (27, 1) } else { (0, 0) };
-            o.push_str(&format!("\x1b[{vk};{sc};{u};1;0;1_\x1b[{vk};{sc};{u};0;0;1_"));
-        }
-        return Some(o.into_bytes());
+    let (body, fin) = match d { [0x1b, b'[' | b'O', b @ .., f] if f.is_ascii_alphabetic() || *f == b'~' => (b, *f), _ => return None };
+    let mut p = std::str::from_utf8(body).ok()?.split(';').map(|x| if x.is_empty() { Some(1) } else { x.parse::<u32>().ok() });
+    let (n, m) = (p.next().flatten()?, p.next().unwrap_or(Some(1))?);
+    if p.next().is_some() || !(1..=8).contains(&m) { return None; }
+    // (VK, scancode, ENHANCED_KEY)
+    let (vk, sc, enh) = match (fin, n) {
+        (b'A', 1) => (38, 72, true), (b'B', 1) => (40, 80, true), (b'C', 1) => (39, 77, true), (b'D', 1) => (37, 75, true),
+        (b'H', 1) | (b'~', 1 | 7) => (36, 71, true), (b'F', 1) | (b'~', 4 | 8) => (35, 79, true),
+        (b'~', 2) => (45, 82, true), (b'~', 3) => (46, 83, true), (b'~', 5) => (33, 73, true), (b'~', 6) => (34, 81, true),
+        (b'P', 1) => (112, 59, false), (b'Q', 1) => (113, 60, false), (b'R', 1) => (114, 61, false), (b'S', 1) => (115, 62, false),
+        (b'~', 15) => (116, 63, false), (b'~', 17) => (117, 64, false), (b'~', 18) => (118, 65, false), (b'~', 19) => (119, 66, false),
+        (b'~', 20) => (120, 67, false), (b'~', 21) => (121, 68, false), (b'~', 23) => (122, 87, false), (b'~', 24) => (123, 88, false),
+        // ponytail: colagem `ESC[200~` e sequências desconhecidas passam cruas; o ConPTY entrega VT e eventos certos.
+        _ => return None,
     };
-    // Cs 256 = ENHANCED_KEY (setas fora do teclado numérico).
-    Some(format!("[{vk};{sc};0;1;256;1_[{vk};{sc};0;0;256;1_").into_bytes())
+    // Modificador xterm (m-1: 1 Shift, 2 Alt, 4 Ctrl) para ControlKeyState: SHIFT 0x10, LEFT_ALT 0x2, LEFT_CTRL 0x8.
+    let b = m - 1;
+    let cs = (if enh { 256 } else { 0 }) | (b & 1) * 0x10 | (b & 2) | (b & 4) * 2;
+    Some(format!("\x1b[{vk};{sc};0;1;{cs};1_\x1b[{vk};{sc};0;0;{cs};1_").into_bytes())
 }
 #[test]
-fn win32_key_setas() {
-    assert_eq!(win32_key(b"\x1b").unwrap(), b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_");
-    assert_eq!(win32_key(b"[A").unwrap(), b"[38;72;0;1;256;1_[38;72;0;0;256;1_");
-    assert_eq!(win32_key(b"OB").unwrap(), b"[40;80;0;1;256;1_[40;80;0;0;256;1_");
-    assert!(win32_key(b"a").is_none() && win32_key(b"colado sem ESC").is_none());
-}
-#[test]
-fn win32_key_esc_sobrevive_em_del_pgup_e_colagem() {
+fn win32_key_teclas_nomeadas() {
     let k = |s: &[u8]| String::from_utf8(win32_key(s).unwrap()).unwrap();
-    let ev = |vk: u32, sc: u32, u: u32| format!("[{vk};{sc};{u};1;0;1_[{vk};{sc};{u};0;0;1_");
-    let esc = ev(27, 1, 27);
-    assert_eq!(k(b"[3~"), format!("{esc}{}{}{}", ev(0, 0, 91), ev(0, 0, 51), ev(0, 0, 126)));
-    assert!(k(b"[5~").starts_with(&esc) && k(b"[1;5A").starts_with(&esc));
-    let p = k("[200~ç[201~".as_bytes());
-    assert_eq!(p.matches(&esc).count(), 2);
-    assert!(p.contains(&ev(0, 0, 0xe7)));
+    assert_eq!(k(b"\x1b"), "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_");
+    assert_eq!(k(b"\x1b[A"), "\x1b[38;72;0;1;256;1_\x1b[38;72;0;0;256;1_");
+    assert_eq!(k(b"\x1bOH"), k(b"\x1b[H"));
+    assert_eq!(k(b"\x1b[3~"), "\x1b[46;83;0;1;256;1_\x1b[46;83;0;0;256;1_");
+    assert_eq!(k(b"\x1bOP"), "\x1b[112;59;0;1;0;1_\x1b[112;59;0;0;0;1_");
+    assert_eq!(k(b"\x1b[24~"), "\x1b[123;88;0;1;0;1_\x1b[123;88;0;0;0;1_");
+    assert_eq!(k(b"\x1b[1;5D"), "\x1b[37;75;0;1;264;1_\x1b[37;75;0;0;264;1_");
+    assert_eq!(k(b"\x1b[3;2~"), "\x1b[46;83;0;1;272;1_\x1b[46;83;0;0;272;1_");
+    // Texto e colagem passam crus: virar evento por caractere fazia o ESC apagar a linha no PSReadLine.
+    for s in [&b"a"[..], "x\u{e7}".as_bytes(), b"\x1b[200~a\r\x1b[201~", b"\x1b[99~", b"\x1b[1;9A", b"\x1b[5A"] { assert!(win32_key(s).is_none(), "{s:?}"); }
 }
 
 impl Pty for ConPty {
