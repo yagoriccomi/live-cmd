@@ -509,7 +509,8 @@ fn known_args(agent: &str) -> &'static [(&'static str, &'static str)] {
         "claude" | "openclaude" => CLAUDE,
         "codex" => &[
             ("--model gpt-5", "Modelo GPT-5"), ("--full-auto", "Edita e executa na pasta sem perguntar"), ("--search", "Habilita busca na web"),
-            ("--sandbox read-only", "Sandbox só leitura"), ("--sandbox workspace-write", "Sandbox grava só na pasta"), ("--ask-for-approval on-request", "Pede aprovação quando precisar"),
+            ("--sandbox read-only", "Sandbox só leitura"), ("--sandbox workspace-write", "Sandbox grava só na pasta"),
+            ("--sandbox danger-full-access", "Desativa a sandbox: acesso total ao sistema com as permissões do usuário"), ("--ask-for-approval on-request", "Pede aprovação quando precisar"),
         ],
         // Ref.: antigravity.google/docs/cli/reference. Sem flags de bypass.
         "antigravity" => &[
@@ -747,6 +748,10 @@ mod tests {
         let a: Vec<&str> = v["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(&a[..3], ["--model haiku", "--verbose", "--model opus"], "usados primeiro, sem repetir nem args perigosos");
         assert_eq!(a.iter().filter(|x| **x == "--verbose").count(), 1);
+        let codex = agent_args_ok("codex", &[], true);
+        let opt = "--sandbox danger-full-access";
+        assert!(codex["args"].as_array().unwrap().contains(&json!(opt)));
+        assert!(codex["options"].as_array().unwrap().iter().any(|o| o["value"] == opt && o["label"].as_str().is_some_and(|s| s.contains("Desativa a sandbox"))));
     }
 
     #[test]

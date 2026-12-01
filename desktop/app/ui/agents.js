@@ -232,15 +232,16 @@
 
 // Formulário "Novo agente" (modelo B, #17). Padrão (agente + comandos extras) mora no host da conexão (#15);
 // a pasta vem das recentes (sessões de agente registradas para essa conexão).
-// Sugestões vêm do host (#18-#20); AI_SUG só cobre host antigo sem `agent_args`.
+// Sugestões vêm do host (#18-#20); AI_SUG cobre host antigo sem `agent_args`.
+const CODEX_FULL_ACCESS = { value: "--sandbox danger-full-access", label: "Desativa a sandbox: acesso total ao sistema com as permissões do usuário" };
 const AI_SUG = {
   claude: ["--model opus", "--model sonnet", "--continue", "--permission-mode plan", "--permission-mode acceptEdits", "--dangerously-skip-permissions", "--verbose"],
   openclaude: ["--model opus", "--model sonnet", "--continue", "--permission-mode plan", "--permission-mode acceptEdits", "--dangerously-skip-permissions", "--verbose"],
-  codex: ["--model gpt-5", "--full-auto", "--search", "--sandbox read-only", "--sandbox workspace-write", "--ask-for-approval on-request"],
+  codex: ["--model gpt-5", "--full-auto", "--search", "--sandbox read-only", "--sandbox workspace-write", CODEX_FULL_ACCESS.value, "--ask-for-approval on-request"],
 };
 // Caixa com sugestões (020): lista abaixo enquanto se digita, resto da 1ª sugestão em opacidade baixa dentro da caixa,
 // Tab completa (+ `tail` para seguir), seta para baixo entra na lista, Enter escolhe, Esc fecha. `get(v)` → lista.
-function combo(input, ac, get, tail = "") {
+function combo(input, ac, get, tail = "", describe = () => "") {
   let seq = 0, sel = -1, items = [];
   // newAi roda a cada abertura do diálogo: reaproveita a sugestão em sombra já criada.
   let ghost = input.nextElementSibling;
@@ -248,7 +249,8 @@ function combo(input, ac, get, tail = "") {
   input.parentElement.style.position ||= "relative";
   const paint = () => {
     ac.replaceChildren(...items.map((v, i) => {
-      const o = el("div", "ac-item" + (i === sel ? " on" : ""), v); o.id = ac.id + "-" + i;
+      const label = describe(v);
+      const o = el("div", "ac-item" + (i === sel ? " on" : ""), label ? `${v} — ${label}` : v); o.id = ac.id + "-" + i;
       o.setAttribute("role", "option"); o.setAttribute("aria-selected", i === sel);
       o.onmousedown = (e) => { e.preventDefault(); take(v); }; return o;
     }));
@@ -280,6 +282,10 @@ function combo(input, ac, get, tail = "") {
   return { close, refresh };
 }
 const AGENT_NAME = { claude: "Claude Code", openclaude: "OpenClaude", codex: "Codex", antigravity: "Antigravity" };
+async function hasAntigravity(conn) {
+  // Hosts antigos devolvem array; só a resposta nova confirma `agy` no PATH.
+  return (await invoke("agent_args", { conn, agent: "antigravity" }).catch(() => null))?.installed === true;
+}
 async function newAi(conn, dir, agent0) {
   localStorage.removeItem("ai-default"); // resto de versão antiga; o padrão agora é do host
   const [d, list] = await Promise.all([
@@ -289,8 +295,7 @@ async function newAi(conn, dir, agent0) {
   const recent = [...new Set((list?.groups || []).map((g) => g.path).filter(Boolean))];
   const opt = (v, l) => { const o = el("option"); o.value = v; if (l) o.label = v + " — " + l; return o; };
   const cwdIn = $("ai-cwd"), dirs = $("ai-dirs"), pick = $("ai-pick");
-  // Antigravity só aparece se o host achar `agy` no PATH (host antigo devolve array: fica oculto).
-  $("ai-agent").querySelector('option[value="antigravity"]').hidden = !(await invoke("agent_args", { conn, agent: "antigravity" }).catch(() => null))?.installed;
+  $("ai-agent").querySelector('option[value="antigravity"]').hidden = !await hasAntigravity(conn);
   $("ai-agent").value = agent0 || d?.agent || "claude";
   if ($("ai-agent").selectedOptions[0]?.hidden) $("ai-agent").value = "claude";
   if (!$("ai-agent").value) $("ai-agent").value = "claude";
@@ -299,8 +304,8 @@ async function newAi(conn, dir, agent0) {
   const sug = async () => {
     const a = $("ai-agent").value, l = await invoke("agent_args", { conn, agent: a }).catch(() => null);
     if (a !== $("ai-agent").value) return;
-    const o = Array.isArray(l?.options) ? l.options : (Array.isArray(l) ? l : AI_SUG[a] || []).map((value) => ({ value }));
-    argSug = o.map((x) => x.value);
+    argSug = Array.isArray(l?.options) ? l.options : (Array.isArray(l) ? l : AI_SUG[a] || []).map((value) => ({ value }));
+    if (a === "codex" && !argSug.some(({ value }) => value === CODEX_FULL_ACCESS.value)) argSug.push(CODEX_FULL_ACCESS);
   };
   let argSug = [];
   // Trocar de agente não herda os comandos extras do anterior (flags não valem entre CLIs).
@@ -343,11 +348,15 @@ async function newAi(conn, dir, agent0) {
     return [...rec, ...arr(sib).filter((d) => d.toLowerCase().startsWith(pre) && d.toLowerCase() !== pre).map((d) => par + d),
       ...arr(kids).map((d) => base + "\\" + d)];
   }, "\\");
-  // Comandos extras: mesmo componente; completa só a última palavra, sem repetir opção já escrita.
+  // Comandos extras: completa a opção e seu valor, sem repetir opção já escrita.
   combo($("ai-args"), $("ai-ac2"), (v) => {
-    const cut = v.lastIndexOf(" ") + 1, head = v.slice(0, cut), tok = v.slice(cut).toLowerCase();
-    return argSug.filter((o) => o.toLowerCase().startsWith(tok) && o.toLowerCase() !== tok && !v.includes(o)).map((o) => head + o);
-  }, " ");
+    const part = v.match(/(?:^| )(--\S+ [^\s-][^\s]*|\S*)$/)[1];
+    const head = v.slice(0, v.length - part.length), tok = part.toLowerCase();
+    return argSug.filter(({ value }) => value.toLowerCase().startsWith(tok) && value.toLowerCase() !== tok && !v.includes(value)).map(({ value }) => head + value);
+  }, " ", (suggestion) => {
+    const option = argSug.find(({ value }) => suggestion === value || suggestion.endsWith(" " + value));
+    return $("ai-agent").value === "codex" && option?.value === CODEX_FULL_ACCESS.value ? CODEX_FULL_ACCESS.label : option?.label || "";
+  });
   cwdIn.onchange = () => { path(); if (!brw.hidden) browse(cwdIn.value.trim()); };
   show(false); cwdAc.close(); path();
   $("ai-scrim").hidden = false; cwdIn.focus();
