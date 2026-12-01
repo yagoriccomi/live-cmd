@@ -412,8 +412,9 @@ pub fn xfer_mkdir(app: AppHandle, tab: Tab, path: String) -> R<()> {
 /// origem alterada entre tentativas reprova no SHA final e recomeça do zero uma vez.
 fn live_up(c: &Client, src: &Path, dir: Option<&str>, sid: Option<&str>, z: bool, kind: Option<&str>, ev: &Arc<Ev>) -> R<Option<String>> {
     let (mut fid, mut resume, mut fresh) = (Client::new_fid()?, false, false);
+    let on_extract = { let e = ev.clone(); Arc::new(move || e.status("extraindo…")) };
     for _ in 0..4 {
-        match c.upload_stream(&fid, resume, z, src, dir, sid, kind, ev.arc()) {
+        match c.upload_stream(&fid, resume, z, src, dir, sid, kind, ev.arc(), Some(on_extract.clone())) {
             Err(e) if e == "NOT_CONNECTED" || e == "EXPIRED" => resume = true,
             Err(e) if (e == "HASH_MISMATCH" || resume && e == "NOT_FOUND") && !fresh => {
                 if e == "HASH_MISMATCH" { ev.seen.lock().unwrap().0 = 0; ev.status("o arquivo mudou durante o envio; enviando de novo"); }
