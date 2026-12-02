@@ -2505,6 +2505,28 @@ a=max-message-size:1024
     }
     /// S2 (P14): dois clientes negociam ao mesmo tempo na mesma ws de presença; cada um tem C2 próprio,
     /// ecoa C3 em paralelo, e a queda de um não derruba o outro nem o socket de presença.
+    /// 038 (keepalive de 4bc9e50): WS de presença conectado que para de mandar quadros sai com
+    /// "websocket silent" após 75 s, para o laço reconectar. Relógio pausado: não espera 75 s reais.
+    #[tokio::test(flavor = "current_thread")]
+    async fn presenca_silenciosa_75s_reconecta() {
+        let (host, _path, _tmp) = store("silent");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move { run(&format!("ws://127.0.0.1:{port}"), ROOM, host, &Link::default(), tokio::sync::watch::channel(false).1, &mut Vec::new(), false).await });
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        assert!(envelope_any(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap()["type"] == "hello");
+        // Worker mudo: não lê (sem pong automático) nem escreve. Só agora pausa, depois do connect real.
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let err = task.await.unwrap().unwrap_err().to_string();
+        assert_eq!(err, "websocket silent");
+        let took = start.elapsed();
+        // Checagem só no tick do ping (30/60/90 s): o primeiro tick com > 75 s mudo é o de 90 s.
+        assert!(took > Duration::from_secs(75) && took < Duration::from_secs(91), "{took:?}");
+        drop(ws);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn s2_two_clients_simultaneous() {
         let _heavy = HEAVY.lock().await;

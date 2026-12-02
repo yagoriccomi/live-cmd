@@ -25,3 +25,6 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security"
 
 [patch.crates-io]
 rtc = { git = "https://github.com/webrtc-rs/rtc", rev = "70901c3df6ad92dcb87d97af3d1e2fa8a2e2ae38" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
