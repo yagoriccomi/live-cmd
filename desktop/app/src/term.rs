@@ -427,6 +427,29 @@ pub fn remote_connect(app: AppHandle, id: String) -> Result<(), String> {
     connect(&app, &id, r.pin, None)
 }
 
+/// Conexão manual, lado de quem conecta: devolve o código de convite; a guia fica "conectando" até a resposta.
+#[tauri::command(async)]
+pub fn remote_manual(app: AppHandle, id: String) -> Result<String, String> {
+    let r = load(&app.state::<App>().data_dir)?.into_iter().find(|r| r.id == id).ok_or("NOT_FOUND")?;
+    let t = app.state::<Term>();
+    t.remotes.lock().unwrap().remove(&id);
+    let (h, cid) = (app.clone(), id.clone());
+    let (c, code) = Client::manual(r.pin, move |e| on_event(&h, &cid, e))?;
+    t.remotes.lock().unwrap().insert(id, Arc::new(c));
+    Ok(code)
+}
+
+#[tauri::command(async)]
+pub fn remote_manual_answer(app: AppHandle, id: String, code: String) -> Result<(), String> {
+    client(&app, &id)?.manual_answer(&code)
+}
+
+/// Conexão manual, lado host: cola o convite e devolve o código de resposta.
+#[tauri::command(async)]
+pub fn manual_host_answer(app: AppHandle, invite: String) -> Result<String, String> {
+    app.state::<App>().svc.manual_answer(invite.trim())
+}
+
 #[tauri::command]
 pub fn remote_disconnect(app: AppHandle, id: String) {
     let t = app.state::<Term>();
