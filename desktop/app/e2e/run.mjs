@@ -5,7 +5,7 @@
 // Isolado do app do usuário: LIVE_CMD_INSTANCE=e2e (pipe/token próprios, sem instância única) e pasta de dados temporária.
 // Cenários: um arquivo por ticket em specs/NNN-*.mjs, exportando `default async (s, h)`; rodam em ordem de nome.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, existsSync, openSync } from "node:fs";
+import { mkdtempSync, readdirSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,6 +18,8 @@ const data = mkdtempSync(join(tmpdir(), "live-cmd-e2e-"));
 // WebView2 próprio: com a pasta padrão (dev.livecmd.app\EBWebView) o E2E dividia o processo de navegador com o app
 // aberto do usuário e a sessão caía no meio ("browser has closed the connection").
 const env = { ...process.env, LIVE_CMD_INSTANCE: "e2e", LIVE_CMD_DATA_DIR: data, WEBVIEW2_USER_DATA_FOLDER: join(data, "webview") };
+// E2E_SIGNALING=ws://127.0.0.1:8787 usa a sinalização local (`npm run dev` em signaling/); sem ela, o servidor padrão.
+if (process.env.E2E_SIGNALING) writeFileSync(join(data, "app.json"), JSON.stringify({ server: process.env.E2E_SIGNALING }));
 for (const f of [app, termd, edge]) if (!existsSync(f)) { console.error("falta: " + f); process.exit(2); }
 
 const PORT = 4444, base = `http://127.0.0.1:${PORT}`;

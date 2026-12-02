@@ -25,7 +25,7 @@ const REASONS = ['done', 'timeout', 'peer_left', 'protocol_error'];
 
 // Host room (SPEC-C1-presenca): one host socket that stays, up to MAX_CLIENTS client attempts in parallel,
 // each routed by the connection_id its client chose. An attempt ending closes only that client socket.
-// ponytail: state in memory only; DO eviction drops every attempt and peers reconnect. Hibernation API when exposed publicly.
+// State survives hibernation through socket attachments (worker.ts sync); TURN credential is not saved and is reissued on wake.
 export class Room {
   peers: Peer[] = [];
   readonly now: () => number;
