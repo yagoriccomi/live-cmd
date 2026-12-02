@@ -76,6 +76,15 @@ async fn remote_fingerprint(pc: &impl PeerConnection) -> Result<[u8; 32]> {
     let certs = pc.sctp().await.ok_or("sctp")?.transport().get_remote_certificates().await?;
     Ok(Sha256::digest(certs.first().ok_or("no remote certificate")?).into())
 }
+/// Só o tipo da mensagem recusada, nunca o conteúdo: `type` do JSON (até 32 caracteres seguros)
+/// ou, se não der para ler, o tamanho e o primeiro byte em hex.
+fn rejected_kind(data: &[u8]) -> String {
+    let ty = serde_json::from_slice::<Value>(data).ok().and_then(|v| v["type"].as_str().map(str::to_owned));
+    match ty {
+        Some(t) => t.chars().take(32).map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '?' }).collect(),
+        None => format!("ilegível ({} bytes, 0x{:02x})", data.len(), data.first().copied().unwrap_or(0)),
+    }
+}
 /// Tipos do par ICE escolhido, `local/remoto` (host, srflx, prflx, relay): relay = passou pelo TURN.
 async fn ice_pair(pc: &impl PeerConnection) -> String {
     let Some(sctp) = pc.sctp().await else { return "?".into() };
@@ -1289,7 +1298,9 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                         }
                         Some(DataChannelEvent::OnMessage(m)) => match hs.as_mut() {
                             Some(h) if h.state() == auth::State::Authenticated => {
-                                match tokio::time::timeout(Duration::from_secs(2), c3_message(ch, id, &host, live.as_mut().unwrap(), &m.data, m.is_string)).await?? { Some(e) => e, None => continue }
+                                match tokio::time::timeout(Duration::from_secs(2), c3_message(ch, id, &host, live.as_mut().unwrap(), &m.data, m.is_string)).await?? {
+                                    Some(auth::Error::InvalidMessage) => { hlog(&format!("tentativa {id}: INVALID_MESSAGE em {}", rejected_kind(&m.data))); auth::Error::InvalidMessage }
+                                    Some(e) => e, None => continue }
                             }
                             Some(h) => {
                                 let parsed = if m.is_string { std::str::from_utf8(&m.data).map_err(|_| auth::Error::InvalidMessage).and_then(|t| auth::parse_msg(t, id)) } else { Err(auth::Error::InvalidMessage) };
@@ -1310,6 +1321,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                                         }
                                         continue;
                                     }
+                                    Err(auth::Error::InvalidMessage) => { hlog(&format!("tentativa {id}: INVALID_MESSAGE no handshake em {}", rejected_kind(&m.data))); auth::Error::InvalidMessage }
                                     Err(e) => e,
                                 }
                             }
@@ -1552,6 +1564,15 @@ async fn presence(i: &Inner) {
 }
 #[cfg(test)]
 mod tests {
+    /// 037: o log de INVALID_MESSAGE traz só o tipo, nunca o conteúdo.
+    #[test]
+    fn rejected_kind_so_tipo() {
+        use super::rejected_kind;
+        assert_eq!(rejected_kind(br#"{"type":"session_input","data":"segredo"}"#), "session_input");
+        assert_eq!(rejected_kind(br#"{"type":"a b\n"}"#), "a?b?");
+        assert_eq!(rejected_kind(b"\x7fsegredo"), "ilegível (8 bytes, 0x7f)");
+        assert!(!rejected_kind(br#"{"data":"segredo"}"#).contains("segredo"));
+    }
     /// Mesmo vetor de `signaling/signaling.test.ts` (Node `createHmac('sha1','s3cret')`), sem ler o `.env` real.
     #[test]
     fn turn_env_hmac_e_relay() {
