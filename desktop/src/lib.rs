@@ -1522,7 +1522,7 @@ pub fn revoke_offline(data_dir: &Path, client_pk: [u8; 32]) -> std::result::Resu
     host.revoke(client_pk).map_err(|e| e.code().into())
 }
 /// Laço de presença (SPEC-C1-presenca §8): um WS na sala com várias tentativas em paralelo; ao cair, reabre.
-/// Backoff 1 s dobrando até 30 s; zera depois de um `ready`.
+/// Backoff 1 s dobrando até 300 s (5 min, commit 861eb30); zera depois de um `ready`.
 async fn presence(i: &Inner) {
     let mut stop = i.stop.subscribe();
     let mut backoff = Duration::from_secs(1);
