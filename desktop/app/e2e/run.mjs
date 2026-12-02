@@ -88,6 +88,18 @@ try {
   for (const f of readdirSync(join(here, "specs")).filter((f) => f.endsWith(".mjs") && f.includes(process.env.ONLY || "")).sort()) {
     const t0 = Date.now();
     const spec = (await import(pathToFileURL(join(here, "specs", f)))).default;
+    // Specs não fecham o que abrem; o host aceita 16 sessões (MAX_SESSIONS): mantém só 8.
+    const closed = await h.js(`return (async () => {
+      const old = conns[LOCAL].sessions.slice(0, -8);
+      for (const s of old) {
+        const t = tabs.find((t) => t.conn === LOCAL && t.sid === s.session_id);
+        if (t) await closeTab(t.key);
+        await invoke("term_close", { conn: LOCAL, sessionId: s.session_id }).catch(() => {});
+      }
+      await refresh(LOCAL);
+      return old.length;
+    })()`).catch(() => 0);
+    if (closed) await sleep(1500); // eventos de saída disparam outro refresh, que apagaria sessões falsas do cenário
     // msedgedriver às vezes perde o renderer no meio de `/actions` ("browser has closed the connection"):
     // sessão nova e uma segunda tentativa; a falha não derruba os cenários seguintes.
     for (let n = 1; ; n++) {
