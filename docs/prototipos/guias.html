@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- ponytail: protótipo descartável; 5 estilos de guias com dados fictícios. -->
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Guias — 5 estilos</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:28px;font:14px system-ui,sans-serif;color:#eee;background:linear-gradient(160deg,#2a1255,#4a2290 60%,#2e1563)}
+h2{margin:26px 0 8px;font-size:16px}
+p{margin:0 0 8px;color:#cbb8f0;font-size:13px}
+.win{border-radius:14px;overflow:hidden;background:#140a26;border:1px solid #ffffff20}
+.term{padding:12px 16px;font:13px Consolas,monospace;color:#cfc6e6;height:54px}
+.tabs{display:flex;align-items:flex-end;gap:2px;padding:6px 8px 0;overflow:hidden}
+.t{display:flex;align-items:center;gap:8px;padding:8px 14px;white-space:nowrap;cursor:pointer;font-size:13px}
+.x{opacity:0;font-size:12px}.t:hover .x,.t.on .x{opacity:.7}
+.dot{width:6px;height:6px;border-radius:50%;background:#f5c04a}
+/* 1 sóbrio, tipo VS Code */
+.s1 .tabs{background:#1d1233;padding:0;gap:0}
+.s1 .t{color:#a99cc4;border-right:1px solid #ffffff10}
+.s1 .t.on{background:#140a26;color:#fff;box-shadow:inset 0 2px #b57bff}
+/* 2 pílulas suaves */
+.s2 .tabs{background:#1a0f2e;padding:8px;gap:6px}
+.s2 .t{border-radius:999px;padding:6px 14px;color:#b9abd6;background:#ffffff08}
+.s2 .t.on{background:#b57bff33;color:#fff;outline:1px solid #b57bff80}
+/* 3 sublinhado minimalista */
+.s3 .tabs{background:transparent;border-bottom:1px solid #ffffff18;gap:18px;padding:0 16px}
+.s3 .t{padding:10px 0;color:#9d91b8;border-bottom:2px solid transparent}
+.s3 .t.on{color:#fff;border-color:#b57bff}
+/* 4 guias tipo Chrome, unidas ao terminal */
+.s4 .tabs{background:#0c0618}
+.s4 .t{border-radius:10px 10px 0 0;color:#a99cc4}
+.s4 .t.on{background:#140a26;color:#fff}
+/* 5 cartões compactos com projeto + pasta */
+.s5 .tabs{background:#1a0f2e;padding:8px;gap:6px}
+.s5 .t{flex-direction:column;align-items:flex-start;gap:1px;border-radius:8px;padding:5px 12px;color:#b9abd6}
+.s5 .t small{font:11px Consolas,monospace;color:#7f739a}
+.s5 .t.on{background:#ffffff14;color:#fff;border-left:3px solid #b57bff}
+</style></head><body>
+<h1 style="margin:0 0 6px">Guias: 5 estilos</h1>
+<p>Clique numa guia para trocar a ativa. Nenhum estilo tem os botões de encolher.</p>
+<div id="out"></div>
+<script>
+const names=[["merge-project","Desktop\\GIT"],["merge-project DCOMP","Desktop\\GIT",1],["Resumo dos Créditos","GIT\\radar-t…",1],["live-cmd","S:\\Projetos"],["radar-tributario","GIT\\DUPLICATAS"]];
+const desc=[
+ ["1 · Sóbrio (tipo VS Code)","Fundo escuro único. A guia ativa tem uma linha de cor em cima. É o de menor contraste com o terminal e cansa menos a vista."],
+ ["2 · Pílulas suaves","Botões arredondados, com a ativa em lilás translúcido. Mantém a cara do Aurora."],
+ ["3 · Sublinhado minimalista","Só texto, com a ativa sublinhada. É o mais leve e o que ocupa menos altura."],
+ ["4 · Abas tipo Chrome","A guia ativa emenda no terminal, então fica claro qual terminal está aberto."],
+ ["5 · Cartão com pasta","O nome do projeto aparece com a pasta embaixo. Ajuda a diferenciar nomes repetidos, mas é mais alto."]];
+out.innerHTML=desc.map(([h,d],i)=>`<h2>${h}</h2><p>${d}</p><div class="win s${i+1}"><div class="tabs">${
+ names.map(([n,p,dot],j)=>`<div class="t${j==3?' on':''}">${dot?'<span class="dot"></span>':''}<span>${n}${i==4?`<small style="display:block">${p}</small>`:''}</span><span class="x">✕</span></div>`).join('')
+}</div><div class="term">S:\\Projetos\\live-cmd&gt; _</div></div>`).join('');
+document.querySelectorAll('.tabs').forEach(g=>g.onclick=e=>{const t=e.target.closest('.t');if(!t)return;g.querySelector('.on')?.classList.remove('on');t.classList.add('on')});
+</script></body></html>

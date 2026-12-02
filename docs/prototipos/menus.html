@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Menus de contexto — protótipos</title>
+<style>
+body{margin:0;padding:24px;background:#1a1330;color:#e9e4ff;font:14px system-ui,sans-serif}
+h1{font-size:20px}h2{font-size:16px;margin:32px 0 8px}p.n{color:#b9addf;margin:4px 0 12px;max-width:340px}
+.grid{display:flex;flex-wrap:wrap;gap:24px}
+.card{background:#241a44;border-radius:12px;padding:14px;width:320px}
+.m{background:#2e2252;border:1px solid #4a3a80;border-radius:10px;padding:6px;box-shadow:0 8px 24px #0008}
+.i{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:7px 10px;border-radius:6px;cursor:default}
+.i:hover{background:#4a3a80}.i.off{opacity:.4}.i.danger{color:#ff8a9a}
+.k{color:#9d8fd0;font-size:12px;font-family:ui-monospace,monospace}
+.sep{height:1px;background:#4a3a80;margin:5px 4px}
+.lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8c7fc0;padding:6px 10px 2px}
+.ic{width:18px;display:inline-block;text-align:center;margin-right:6px}
+.row{display:flex;gap:4px;padding:4px}.row .b{flex:1;text-align:center;padding:8px 0;border-radius:6px;background:#3a2c66}.row .b:hover{background:#5a4896}
+.sub::after{content:"›";color:#9d8fd0}
+input{width:100%;box-sizing:border-box;background:#1a1330;border:1px solid #4a3a80;border-radius:6px;color:#fff;padding:7px 9px;margin-bottom:4px}
+</style></head><body>
+<h1>Menus de contexto — 5 do terminal + 5 do card de sessão</h1>
+
+<h2>A. Menu dentro do terminal (hoje: 18 itens soltos)</h2>
+<div class="grid">
+
+<div class="card"><b>A1 — Agrupado com separadores</b><p class="n">Mesmos itens úteis, em blocos. Sai Tema/fonte (vão para Configurações e Ctrl+scroll).</p>
+<div class="m">
+<div class="i">Copiar<span class="k">Ctrl+Shift+C</span></div><div class="i">Colar<span class="k">Ctrl+Shift+V</span></div><div class="i">Selecionar tudo</div><div class="i">Buscar<span class="k">Ctrl+Shift+F</span></div>
+<div class="sep"></div><div class="i">Dividir painel</div><div class="i">Limpar tela</div><div class="i">Exportar saída</div>
+<div class="sep"></div><div class="i">Renomear guia<span class="k">F2</span></div><div class="i">Fechar guia<span class="k">Ctrl+Shift+W</span></div>
+</div></div>
+
+<div class="card"><b>A2 — Mínimo + "Mais"</b><p class="n">Só o que se usa sempre. Resto num submenu.</p>
+<div class="m">
+<div class="i">Copiar<span class="k">Ctrl+Shift+C</span></div><div class="i">Colar<span class="k">Ctrl+Shift+V</span></div><div class="i">Buscar<span class="k">Ctrl+Shift+F</span></div>
+<div class="sep"></div><div class="i">Dividir painel</div><div class="i sub">Mais</div>
+</div></div>
+
+<div class="card"><b>A3 — Barra de ícones + lista</b><p class="n">Copiar/colar/buscar/limpar viram botões numa linha; abaixo, ações da guia.</p>
+<div class="m">
+<div class="row"><span class="b" title="Copiar">⧉</span><span class="b" title="Colar">📋</span><span class="b" title="Buscar">🔍</span><span class="b" title="Limpar">⌫</span></div>
+<div class="sep"></div><div class="i">Dividir painel</div><div class="i">Exportar saída</div><div class="i">Renomear guia<span class="k">F2</span></div><div class="i">Fechar guia<span class="k">Ctrl+Shift+W</span></div>
+</div></div>
+
+<div class="card"><b>A4 — Por contexto</b><p class="n">Muda conforme o clique: com seleção mostra ações do texto; sem seleção, ações da guia.</p>
+<div class="m"><div class="lbl">Com texto selecionado</div>
+<div class="i">Copiar<span class="k">Ctrl+Shift+C</span></div><div class="i">Buscar seleção</div><div class="i">Abrir como caminho/link</div></div>
+<div style="height:10px"></div>
+<div class="m"><div class="lbl">Sem seleção</div>
+<div class="i">Colar<span class="k">Ctrl+Shift+V</span></div><div class="i">Selecionar tudo</div><div class="i">Dividir painel</div><div class="i">Limpar tela</div><div class="i sub">Guia</div>
+</div></div>
+
+<div class="card"><b>A5 — Paleta embutida</b><p class="n">Abre com campo de busca e 5 mais usados; digitar filtra todos os comandos.</p>
+<div class="m"><input placeholder="Digite um comando…">
+<div class="i">Copiar<span class="k">Ctrl+Shift+C</span></div><div class="i">Colar<span class="k">Ctrl+Shift+V</span></div><div class="i">Buscar<span class="k">Ctrl+Shift+F</span></div><div class="i">Dividir painel</div><div class="i">Renomear guia<span class="k">F2</span></div>
+</div></div>
+</div>
+
+<h2>B. Menu do card de sessão (hoje: Renomear, Encerrar)</h2>
+<div class="grid">
+
+<div class="card"><b>B1 — Essencial</b><p class="n">Ações que faltam para o dia a dia, perigo isolado no fim.</p>
+<div class="m"><div class="i">Abrir</div><div class="i">Abrir dividido ao lado</div><div class="i">Renomear<span class="k">F2</span></div><div class="i">Copiar caminho</div>
+<div class="sep"></div><div class="i danger">Encerrar sessão<span class="k">Del</span></div></div></div>
+
+<div class="card"><b>B2 — Com pasta e git</b><p class="n">Aproveita o que o card já mostra (pasta, branch).</p>
+<div class="m"><div class="i">Abrir</div><div class="i">Nova sessão nesta pasta</div><div class="i">Abrir pasta no Explorer</div><div class="i">Copiar caminho</div>
+<div class="sep"></div><div class="i">Renomear<span class="k">F2</span></div><div class="i sub">Mover para grupo</div>
+<div class="sep"></div><div class="i danger">Encerrar sessão</div></div></div>
+
+<div class="card"><b>B3 — Rótulos por seção</b><p class="n">Seções nomeadas: Sessão / Organizar / Perigo.</p>
+<div class="m"><div class="lbl">Sessão</div><div class="i">Abrir</div><div class="i">Abrir dividido</div><div class="i">Iniciar agente aqui</div>
+<div class="lbl">Organizar</div><div class="i">Renomear</div><div class="i sub">Mover para grupo</div><div class="i">Fixar no topo</div>
+<div class="lbl">Perigo</div><div class="i danger">Encerrar sessão</div></div></div>
+
+<div class="card"><b>B4 — Ícones à esquerda</b><p class="n">Leitura rápida por ícone; mesmo conteúdo do B2.</p>
+<div class="m"><div class="i"><span><span class="ic">▶</span>Abrir</span></div><div class="i"><span><span class="ic">◫</span>Abrir dividido</span></div><div class="i"><span><span class="ic">＋</span>Nova sessão nesta pasta</span></div><div class="i"><span><span class="ic">📁</span>Abrir no Explorer</span></div><div class="i"><span><span class="ic">✎</span>Renomear</span><span class="k">F2</span></div>
+<div class="sep"></div><div class="i danger"><span><span class="ic">✕</span>Encerrar sessão</span><span class="k">Del</span></div></div></div>
+
+<div class="card"><b>B5 — Ações rápidas + lista</b><p class="n">Linha de botões no topo (abrir, dividir, renomear); lista curta embaixo.</p>
+<div class="m"><div class="row"><span class="b" title="Abrir">▶</span><span class="b" title="Dividir">◫</span><span class="b" title="Renomear">✎</span><span class="b" title="Copiar caminho">⧉</span></div>
+<div class="sep"></div><div class="i">Nova sessão nesta pasta</div><div class="i sub">Mover para grupo</div><div class="i danger">Encerrar sessão</div></div></div>
+</div>
+</body></html>

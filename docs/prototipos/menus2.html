@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Menus de contexto — rodada 2</title>
+<style>
+body{margin:0;padding:24px;background:#1a1330;color:#e9e4ff;font:14px system-ui,sans-serif}
+h1{font-size:20px}h2{font-size:16px;margin:32px 0 8px}p.n{color:#b9addf;margin:4px 0 12px}
+.grid{display:flex;flex-wrap:wrap;gap:24px}
+.card{background:#241a44;border-radius:12px;padding:14px;width:300px}
+.m{background:#2e2252;border:1px solid #4a3a80;border-radius:10px;padding:6px;box-shadow:0 8px 24px #0008}
+.i{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:6px;cursor:default}
+.i:hover{background:#4a3a80}.i.danger{color:#ff8a9a}
+.i .t{flex:1}.ic{width:18px;text-align:center;opacity:.85}
+.k{color:#8c7fc0;font-size:11.5px;font-family:ui-monospace,monospace;opacity:.75}
+.sub .k::after{content:" ›"}
+.sep{height:1px;background:#4a3a80;margin:5px 4px}
+.lbl{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:#8c7fc0;padding:7px 10px 2px}
+.row{display:flex;gap:4px;padding:4px}
+.b{flex:1;text-align:center;padding:8px 0;border-radius:6px;background:#3a2c66;cursor:default}.b:hover{background:#5a4896}
+.b small{display:block;font-size:10px;color:#b9addf;margin-top:2px}
+.row.flat .b{background:none}.row.flat .b:hover{background:#4a3a80}
+.row.pill{background:#241a44;border-radius:8px;margin:2px 4px 4px}
+.compact .i{padding:5px 10px}
+</style></head><body>
+<h1>Menus de contexto — rodada 2 (barra A3 + rótulos B3 + ícones B4 + atalho suave)</h1>
+<h2>A. Menu dentro do terminal</h2><div class="grid" id="A"></div>
+<h2>B. Menu do card de sessão</h2><div class="grid" id="B"></div>
+<script>
+// [ícone, texto, atalho, extra] ; "-" = separador ; "#Rótulo" = seção ; {row:[...], cls} = barra
+const A = [
+ ["A6 — Barra simples + 2 seções","Barra com 4 ícones; seções Painel e Guia.",[
+  {row:[["⧉","Copiar"],["📋","Colar"],["🔍","Buscar"],["⌫","Limpar"]]},
+  "#Painel",["◫","Dividir painel",""],["⇩","Exportar saída",""],["☰","Selecionar tudo",""],
+  "#Guia",["✎","Renomear","F2"],["✕","Fechar guia","Ctrl+Shift+W","danger"]]],
+ ["A7 — Barra com legenda","Ícones com nome embaixo; menos dúvida sobre o que cada um faz.",[
+  {row:[["⧉","Copiar"],["📋","Colar"],["🔍","Buscar"],["⌫","Limpar"]],legend:1},
+  "#Painel",["◫","Dividir","Ctrl+Shift+D"],["⇄","Inverter lados",""],["⇩","Exportar saída",""],
+  "#Guia",["✎","Renomear","F2"],["✕","Fechar guia","Ctrl+Shift+W","danger"]]],
+ ["A8 — Barra discreta","Barra sem fundo nos botões, visual mais leve.",[
+  {row:[["⧉","Copiar"],["📋","Colar"],["🔍","Buscar"],["⌫","Limpar"],["◫","Dividir"]],cls:"flat"},
+  "-","#Texto",["☰","Selecionar tudo",""],["⇩","Exportar saída",""],
+  "#Guia",["✎","Renomear","F2"],["⌘","Paleta de comandos","Ctrl+Shift+P"],["✕","Fechar guia","Ctrl+Shift+W","danger"]]],
+ ["A9 — Três seções","Texto / Painel / Guia, barra só com ações de painel.",[
+  {row:[["◫","Dividir"],["⇄","Inverter"],["⤢","Maximizar"],["⌫","Limpar"]],cls:"pill"},
+  "#Texto",["⧉","Copiar","Ctrl+Shift+C"],["📋","Colar","Ctrl+Shift+V"],["🔍","Buscar","Ctrl+Shift+F"],
+  "#Painel",["⇩","Exportar saída",""],
+  "#Guia",["✎","Renomear","F2"],["✕","Fechar guia","Ctrl+Shift+W","danger"]]],
+ ["A10 — Compacto","Linhas mais baixas; atalho na barra por tooltip.",[
+  {row:[["⧉","Copiar"],["📋","Colar"],["🔍","Buscar"],["⌫","Limpar"]]},
+  "#Painel",["◫","Dividir painel",""],["⇩","Exportar saída",""],
+  "#Guia",["✎","Renomear","F2"],["↻","Recarregar tela","F5"],["…","Mais","","sub"],"-",["✕","Fechar guia","Ctrl+Shift+W","danger"]],"compact"],
+];
+const B = [
+ ["B6 — Barra + 3 seções","Barra de ações rápidas; Pasta, Organizar, Perigo.",[
+  {row:[["▶","Abrir"],["◫","Dividir"],["✎","Renomear"],["⧉","Copiar caminho"]]},
+  "#Pasta",["＋","Nova sessão aqui",""],["📁","Abrir no Explorer",""],
+  "#Organizar",["▤","Mover para grupo","","sub"],["📌","Fixar no topo",""],
+  "#Perigo",["✕","Encerrar sessão","Del","danger"]]],
+ ["B7 — Barra com legenda","Ícones nomeados; seções Sessão e Organizar.",[
+  {row:[["▶","Abrir"],["◫","Dividir"],["＋","Nova aqui"],["📁","Explorer"]],legend:1},
+  "#Sessão",["🤖","Iniciar agente aqui",""],["⧉","Copiar caminho",""],
+  "#Organizar",["✎","Renomear","F2"],["▤","Mover para grupo","","sub"],"-",["✕","Encerrar sessão","Del","danger"]]],
+ ["B8 — Barra discreta","Barra leve; Abrir é a primeira linha (ação padrão, Enter).",[
+  {row:[["◫","Dividir"],["✎","Renomear"],["⧉","Copiar caminho"],["📁","Explorer"]],cls:"flat"},
+  "-",["▶","Abrir","Enter"],["＋","Nova sessão nesta pasta",""],
+  "#Organizar",["▤","Mover para grupo","","sub"],["📌","Fixar no topo",""],
+  "#Perigo",["✕","Encerrar sessão","Del","danger"]]],
+ ["B9 — Focado em git/projeto","Seção Projeto mostra pasta e branch do card.",[
+  {row:[["▶","Abrir"],["◫","Dividir"],["✎","Renomear"]],cls:"pill"},
+  "#Projeto",["📁","Abrir no Explorer",""],["⧉","Copiar caminho",""],["⎇","Copiar nome da branch",""],["🤖","Iniciar agente aqui",""],
+  "#Organizar",["▤","Mover para grupo","","sub"],
+  "#Perigo",["✕","Encerrar sessão","Del","danger"]]],
+ ["B10 — Compacto","Mínimo de linhas; resto em Mais.",[
+  {row:[["▶","Abrir"],["◫","Dividir"],["✎","Renomear"],["⧉","Copiar caminho"]]},
+  "#Sessão",["＋","Nova sessão nesta pasta",""],["▤","Mover para grupo","","sub"],["…","Mais","","sub"],
+  "-",["✕","Encerrar sessão","Del","danger"]],"compact"],
+];
+const keys={Copiar:"Ctrl+Shift+C",Colar:"Ctrl+Shift+V",Buscar:"Ctrl+Shift+F",Renomear:"F2",Abrir:"Enter",Dividir:"Ctrl+Shift+D"};
+function render(id,list){document.getElementById(id).innerHTML=list.map(([t,n,items,cls])=>
+ `<div class="card"><b>${t}</b><p class="n">${n}</p><div class="m ${cls||""}">`+items.map(x=>
+  x==="-"?'<div class="sep"></div>':typeof x==="string"?`<div class="lbl">${x.slice(1)}</div>`:
+  x.row?`<div class="row ${x.cls||""}">`+x.row.map(([ic,l])=>`<span class="b" title="${l}${keys[l]?"  "+keys[l]:""}">${ic}${x.legend?`<small>${l}</small>`:""}</span>`).join("")+"</div>":
+  `<div class="i ${x[3]||""}"><span class="ic">${x[0]}</span><span class="t">${x[1]}</span><span class="k">${x[2]}</span></div>`).join("")+"</div></div>").join("")}
+render("A",A);render("B",B);
+</script></body></html>
