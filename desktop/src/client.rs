@@ -38,7 +38,7 @@ type Done<T> = smpsc::Sender<std::result::Result<T, String>>;
 /// Trabalho no `file-channel` (C4): pedido de controle, envio ou recebimento, cada um na sua tarefa.
 enum FileJob { Ctl(Value, Done<Value>), Up(Upload), Down(Download) }
 /// Envio (C4 §4) lido do disco chunk a chunk; `resume` = `file_resume` do mesmo `fid` em vez do init.
-struct Upload { fid: [u8; 16], init: Value, path: std::path::PathBuf, resume: bool, zstd: bool, prog: Prog, done: Done<Option<String>> }
+struct Upload { fid: [u8; 16], init: Value, path: std::path::PathBuf, resume: bool, zstd: bool, prog: Prog, on_extract: Option<Arc<dyn Fn() + Send + Sync>>, done: Done<Option<String>> }
 /// Recebimento (C4 §5) para `dst`, continuando dos chunks inteiros que `dst` já tem.
 struct Download { path: String, dst: std::path::PathBuf, zstd: bool, prog: Prog, done: Done<()> }
 enum Wire { Local { conn: ConnId, pk: Pk, _reg: Reg }, Remote(mpsc::UnboundedSender<Outbound>), Pipe(ipc::PipeLink) }
@@ -195,7 +195,7 @@ impl Client {
 
     /// Envia `path` deste PC para `target_dir` do host (`None` = pasta padrão do host). Bloqueia até `file_complete`; devolve o caminho gravado (host antigo: `None`).
     pub fn upload(&self, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>) -> std::result::Result<Option<String>, String> {
-        self.upload_stream(&Self::new_fid()?, false, false, path, target_dir, session_id, kind, Arc::new(|_, _| true))
+        self.upload_stream(&Self::new_fid()?, false, false, path, target_dir, session_id, kind, Arc::new(|_, _| true), None)
     }
     pub fn new_fid() -> std::result::Result<[u8; 16], String> { auth::uuid_bytes(&uuid_v4()?).ok_or_else(|| "IO_ERROR".into()) }
     /// Capacidades do host (`caps_ok`); host antigo ou erro = vazio.
@@ -206,7 +206,7 @@ impl Client {
     /// Envio em streaming: SHA numa passada prévia, depois só os chunks que o host pede. Queda: chamar de novo com o mesmo `fid` e `resume = true`.
     /// `zstd`: só com a cap `zstd` do host ([`Client::caps`]); o SHA continua o do arquivo original.
     #[allow(clippy::too_many_arguments)]
-    pub fn upload_stream(&self, fid: &[u8; 16], resume: bool, zstd: bool, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>, prog: Prog) -> std::result::Result<Option<String>, String> {
+    pub fn upload_stream(&self, fid: &[u8; 16], resume: bool, zstd: bool, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>, prog: Prog, on_extract: Option<Arc<dyn Fn() + Send + Sync>>) -> std::result::Result<Option<String>, String> {
         let filename = path.file_name().and_then(|n| n.to_str()).ok_or("INVALID_MESSAGE")?.to_owned();
         let init = if resume { Value::Null } else {
             let mut f = std::fs::File::open(path).map_err(|_| "IO_ERROR")?;
@@ -218,7 +218,7 @@ impl Client {
             v
         };
         let (done, wait) = smpsc::channel();
-        self.file_job(FileJob::Up(Upload { fid: *fid, init, path: path.to_owned(), resume, zstd, prog, done }))?;
+        self.file_job(FileJob::Up(Upload { fid: *fid, init, path: path.to_owned(), resume, zstd, prog, on_extract, done }))?;
         wait.recv().map_err(|_| "NOT_CONNECTED")?
     }
     /// Baixa `path` do host para `dst` (continua do que `dst` já tem); confere SHA de cada chunk e do arquivo inteiro.
@@ -523,11 +523,16 @@ impl Chan {
         self.fc.send_text(&v.to_string()).await.map_err(|_| "NOT_CONNECTED".to_string())
     }
     async fn ctl(&mut self, b: Value) -> R2<Value> { self.send(b, true).await?; self.text().await }
-    /// Próxima mensagem. ponytail: 60 s sem nada = falha; ajustar se o host demorar em disco lento.
-    async fn raw(&mut self) -> R2<(bool, Vec<u8>)> {
-        let rx = self.rx.as_mut().ok_or("NOT_CONNECTED")?;
-        tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.map_err(|_| "EXPIRED".to_string())?.ok_or_else(|| "NOT_CONNECTED".into())
+    async fn raw_within(&mut self, d: Duration) -> Option<R2<(bool, Vec<u8>)>> {
+        let Some(rx) = self.rx.as_mut() else { return Some(Err("NOT_CONNECTED".into())) };
+        match tokio::time::timeout(d, rx.recv()).await {
+            Err(_) => None,
+            Ok(Some(m)) => Some(Ok(m)),
+            Ok(None) => Some(Err("NOT_CONNECTED".into())),
+        }
     }
+    /// Próxima mensagem. ponytail: 60 s sem nada = falha; ajustar se o host demorar em disco lento.
+    async fn raw(&mut self) -> R2<(bool, Vec<u8>)> { self.raw_within(Duration::from_secs(60)).await.unwrap_or_else(|| Err("EXPIRED".into())) }
     /// Próximo controle que não seja `file_ack`; `error` vira `Err(code)`.
     async fn text(&mut self) -> R2<Value> {
         loop {
@@ -582,7 +587,22 @@ async fn upload_one(ch: &mut Chan, u: &Upload) -> R2<Option<String>> {
         ch.send(json!({"type":"file_resume","file_id":fid,"cursor":c}), true).await?;
         ok = ch.text().await?;
     }
-    loop { let v = ch.text().await?; if v["type"] == "file_complete" { return Ok(saved(&v)) } }
+    let (mut idle, mut extracting) = (Instant::now(), false);
+    loop {
+        let Some(r) = ch.raw_within(Duration::from_millis(200)).await else {
+            if !(u.prog)(done, size) { let _ = ch.send(json!({"type":"file_cancel","file_id":fid}), true).await; return Err("CANCELED".into()) }
+            // ponytail: 1 h de teto durante extração; 60 s fora dela.
+            if idle.elapsed() >= Duration::from_secs(if extracting { 3600 } else { 60 }) { return Err("EXPIRED".into()) }
+            continue
+        };
+        let (s, b) = r?;
+        idle = Instant::now();
+        if !s { continue }
+        let v: Value = serde_json::from_slice(&b).map_err(|_| "INVALID_MESSAGE".to_string())?;
+        if v["type"] == "error" { return Err(v["code"].as_str().unwrap_or("INVALID_MESSAGE").into()) }
+        if v["type"] == "file_extracting" { extracting = true; if let Some(f) = &u.on_extract { f(); } }
+        else if v["type"] == "file_complete" { return Ok(saved(&v)) }
+    }
 }
 /// Baixa em janelas de até 32 chunks (`get_pending` do host), grava cada chunk conferido no seu offset e confirma com `file_ack`.
 /// Retomada: aproveita os chunks inteiros já em `dst`; o SHA do arquivo inteiro no fim pega parcial alterado.
@@ -870,10 +890,43 @@ mod tests {
         std::fs::create_dir_all(&dst).unwrap();
         let data = b"linha compressivel ".repeat(20_000);
         std::fs::write(&src, &data).unwrap();
-        let up = c.upload_stream(&Client::new_fid().unwrap(), false, true, &src, dst.to_str(), None, None, Arc::new(|_, _| true)).unwrap();
+        let up = c.upload_stream(&Client::new_fid().unwrap(), false, true, &src, dst.to_str(), None, None, Arc::new(|_, _| true), None).unwrap();
         assert!(std::fs::read(dst.join("z.txt")).unwrap() == data);
         let back = dir.join("back.part");
         c.download(up.as_deref().unwrap_or(dst.join("z.txt").to_str().unwrap()), &back, true, Arc::new(|_, _| true)).unwrap();
+        assert!(std::fs::read(&back).unwrap() == data);
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Sem cap `zstd`: host anuncia capacidades sem `zstd`; cliente envia e recebe bruto (sem compressão) ponta a ponta.
+    #[test]
+    fn remote_raw_without_zstd_cap() {
+        use std::sync::atomic::Ordering::Relaxed;
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { crate::extras::NO_ZSTD_CAP.store(false, Relaxed); } }
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        crate::extras::NO_ZSTD_CAP.store(true, Relaxed);
+        let _reset = Reset;
+        crate::tests::fdir();
+        let (h, dir) = host("nozstd");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let otk = h.issue_otk(Instant::now()).unwrap();
+        let (on, rx) = events();
+        let c = Client::remote_with(SigningKey::from_bytes(&[36; 32]), RemotePin { host_pk: h.pk(), room: ROOM.into(), server }, Some(otk), on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        let z = c.caps().iter().any(|x| x == "zstd");
+        assert!(!z);
+        let (src, dst) = (dir.join("raw.txt"), dir.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let data = b"linha compressivel ".repeat(20_000);
+        std::fs::write(&src, &data).unwrap();
+        let up = c.upload_stream(&Client::new_fid().unwrap(), false, z, &src, dst.to_str(), None, None, Arc::new(|_, _| true), None).unwrap();
+        assert!(std::fs::read(dst.join("raw.txt")).unwrap() == data);
+        let back = dir.join("back.part");
+        c.download(up.as_deref().unwrap_or(dst.join("raw.txt").to_str().unwrap()), &back, z, Arc::new(|_, _| true)).unwrap();
         assert!(std::fs::read(&back).unwrap() == data);
         drop(c);
         drop(rt);

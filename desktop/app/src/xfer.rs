@@ -326,15 +326,17 @@ fn put(src: &Path, dst: &mut Fs, dir: &str, job: &str, cancel: &AtomicBool, t: &
 static JOBS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
 
 /// Emissor do evento `xfer` de um trabalho; progresso no máximo a cada 200 ms.
-struct Ev { app: AppHandle, job: String, name: String, cancel: Arc<AtomicBool>, last: Mutex<Instant>, seen: Mutex<(u64, u64)> }
+struct Ev { app: AppHandle, job: String, name: String, cancel: Arc<AtomicBool>, last: Mutex<Instant>, seen: Mutex<(u64, u64)>, note: Mutex<Option<&'static str>> }
 impl Ev {
     fn send(&self, state: &str, fin: Option<&str>, err: Option<&str>) {
         let (d, t) = *self.seen.lock().unwrap();
         let mut v = json!({"job":self.job,"state":state,"done":d,"total":t,"name":self.name});
+        if state == "running" && let Some(s) = *self.note.lock().unwrap() { v["status"] = s.into(); }
         if let Some(f) = fin { v["final_path"] = f.into(); }
         if let Some(e) = err { v["error"] = e.into(); }
         let _ = self.app.emit("xfer", v);
     }
+    fn status(&self, s: &'static str) { *self.note.lock().unwrap() = Some(s); self.send("running", None, None); }
     fn prog(&self, d: u64, t: u64) -> bool {
         *self.seen.lock().unwrap() = (d, t);
         let mut l = self.last.lock().unwrap();
@@ -348,7 +350,7 @@ fn start(app: AppHandle, name: String, rec: (String, bool, String), f: impl FnOn
     let job: String = Client::new_fid()?.iter().map(|b| format!("{b:02x}")).collect();
     let cancel = Arc::new(AtomicBool::new(false));
     JOBS.lock().unwrap().insert(job.clone(), cancel.clone());
-    let ev = Arc::new(Ev { app, job: job.clone(), name, cancel, last: Mutex::new(Instant::now()), seen: Mutex::new((0, 0)) });
+    let ev = Arc::new(Ev { app, job: job.clone(), name, cancel, last: Mutex::new(Instant::now()), seen: Mutex::new((0, 0)), note: Mutex::new(None) });
     ev.send("queued", None, None);
     std::thread::spawn(move || {
         ev.send("running", None, None);
@@ -408,12 +410,16 @@ pub fn xfer_mkdir(app: AppHandle, tab: Tab, path: String) -> R<()> {
 
 /// Envio live-cmd com retomada: queda de conexão retoma o mesmo `fid` (o host só guarda chunks de SHA conferido);
 /// origem alterada entre tentativas reprova no SHA final e recomeça do zero uma vez.
-fn live_up(c: &Client, src: &Path, dir: Option<&str>, sid: Option<&str>, z: bool, kind: Option<&str>, prog: live_cmd_echo::Prog) -> R<Option<String>> {
+fn live_up(c: &Client, src: &Path, dir: Option<&str>, sid: Option<&str>, z: bool, kind: Option<&str>, ev: &Arc<Ev>) -> R<Option<String>> {
     let (mut fid, mut resume, mut fresh) = (Client::new_fid()?, false, false);
+    let on_extract = { let e = ev.clone(); Arc::new(move || e.status("extraindo…")) };
     for _ in 0..4 {
-        match c.upload_stream(&fid, resume, z, src, dir, sid, kind, prog.clone()) {
+        match c.upload_stream(&fid, resume, z, src, dir, sid, kind, ev.arc(), Some(on_extract.clone())) {
             Err(e) if e == "NOT_CONNECTED" || e == "EXPIRED" => resume = true,
-            Err(e) if (e == "HASH_MISMATCH" || resume && e == "NOT_FOUND") && !fresh => { (fid, resume, fresh) = (Client::new_fid()?, false, true) }
+            Err(e) if (e == "HASH_MISMATCH" || resume && e == "NOT_FOUND") && !fresh => {
+                if e == "HASH_MISMATCH" { ev.seen.lock().unwrap().0 = 0; ev.status("o arquivo mudou durante o envio; enviando de novo"); }
+                (fid, resume, fresh) = (Client::new_fid()?, false, true);
+            }
             r => return r,
         }
     }
@@ -447,7 +453,7 @@ pub fn xfer_upload(app: AppHandle, tab: Tab, src: String, dir: Option<String>) -
                 let has = |k: &str| caps.iter().any(|x| x == k);
                 let z = zp.is_none() && ssh_c(size, &name, &t) && has("zstd");
                 let kind = (zp.is_some() && has("unzip")).then_some("folder_zip");
-                let r = live_up(&c, zp.as_deref().unwrap_or(&sp), dir.as_deref(), sid.as_deref(), z, kind, ev.arc());
+                let r = live_up(&c, zp.as_deref().unwrap_or(&sp), dir.as_deref(), sid.as_deref(), z, kind, ev);
                 if let Some(z) = zp { let _ = fs::remove_dir_all(z.parent().unwrap()); }
                 r.map(Option::unwrap_or_default)
             }

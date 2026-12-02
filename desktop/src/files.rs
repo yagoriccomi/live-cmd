@@ -272,7 +272,7 @@ pub fn file_error(code: Error, fid: &Fid) -> Value { serde_json::json!({"type":"
 fn obj(v: Value) -> Map<String, Value> { match v { Value::Object(m) => m, _ => Map::new() } }
 
 // ---- Windows ----
-use std::{fs, io::{self, Read, Seek, SeekFrom, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, collections::{BTreeSet, HashMap}};
+use std::{fs, io::{self, Read, Seek, SeekFrom, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, collections::{BTreeSet, HashMap}, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc}};
 use windows::{core::PCWSTR, Win32::{Foundation::HANDLE, Storage::FileSystem::*}};
 
 /// Resolve links e devolve a forma normal (sem `\\?\`), a mesma aceita por `valid_path`.
@@ -348,8 +348,8 @@ impl Default for Limits {
 }
 /// Dependências do disco injetáveis nos testes (N13, A5).
 /// `pre_verify`: chamado com o temporário de rede antes da releitura (N26).
-pub struct Env { pub free: fn(&Path) -> Option<u64>, pub same_volume: fn(&Path, &Path) -> bool, pub fail_io: bool, pub pre_verify: fn(&Path) }
-impl Default for Env { fn default() -> Self { Env { free: disk_free, same_volume, fail_io: false, pre_verify: |_| {} } } }
+pub struct Env { pub free: fn(&Path) -> Option<u64>, pub same_volume: fn(&Path, &Path) -> bool, pub fail_io: bool, pub pre_verify: fn(&Path), pub on_unpack: fn(&Path) }
+impl Default for Env { fn default() -> Self { Env { free: disk_free, same_volume, fail_io: false, pre_verify: |_| {}, on_unpack: |_| {} } } }
 
 pub type Pk = [u8; 32];
 /// Identifica uma PeerConnection autenticada (atribuído por quem chama).
@@ -436,15 +436,17 @@ fn copy_beat(a: &mut fs::File, o: &mut fs::File, beat: &dyn Fn() -> bool) -> io:
     let mut b = vec![0; 1 << 20];
     loop { let n = a.read(&mut b)?; if n == 0 { return Ok(()); } o.write_all(&b[..n])?; if !beat() { return Err(gave_up()); } }
 }
-/// Nome livre "nome (n).ext" no host (§8A conflitos).
-/// `file_complete`; com `unzip`, o ZIP (SHA já conferido) vira a pasta `nome` livre. Extração falha: fica o ZIP.
-fn complete(fid: &Fid, saved: String, unzip: bool) -> Value {
-    let path = if unzip { unpack(Path::new(&saved), fid).map(|p| p.to_string_lossy().into_owned()).unwrap_or(saved) } else { saved };
-    json!({"type":"file_complete","file_id":uuid_str(fid),"path":path})
+fn copy_cancel(r: &mut impl Read, w: &mut impl Write, cancel: &AtomicBool) -> io::Result<()> {
+    let mut b = [0u8; 64 << 10];
+    loop {
+        if cancel.load(Relaxed) { return Err(io::Error::other("CANCELED")); }
+        let n = r.read(&mut b)?;
+        if n == 0 { return Ok(()); }
+        w.write_all(&b[..n])?;
+    }
 }
 /// Extrai numa pasta oculta ao lado, recusando entradas fora dela (zip-slip, absoluto, `..`), e só então publica sem sobrescrever.
-// ponytail: extração síncrona no laço do host; vira tarefa à parte se pastas grandes travarem o canal.
-fn unpack(zp: &Path, fid: &Fid) -> io::Result<PathBuf> {
+fn unpack(zp: &Path, fid: &Fid, cancel: &AtomicBool, on_unpack: fn(&Path)) -> io::Result<PathBuf> {
     let bad = |e: &str| io::Error::other(e.to_owned());
     let zb = |e: zip::result::ZipError| io::Error::other(e);
     let dir = zp.parent().ok_or_else(|| bad("raiz"))?;
@@ -454,13 +456,16 @@ fn unpack(zp: &Path, fid: &Fid) -> io::Result<PathBuf> {
     let tmp = dir.join(format!(".{name}.{}.lcunz", uuid_str(fid)));
     let r = (|| {
         fs::create_dir(&tmp)?;
+        on_unpack(&tmp);
         for i in 0..a.len() {
+            if cancel.load(Relaxed) { return Err(bad("CANCELED")); }
             let mut f = a.by_index(i).map_err(zb)?;
             let p = tmp.join(f.enclosed_name().ok_or_else(|| bad("UNSAFE_PATH"))?);
             if f.is_dir() { fs::create_dir_all(&p)?; continue }
             if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
-            io::copy(&mut f, &mut create_new(&p)?)?;
+            copy_cancel(&mut f, &mut create_new(&p)?, cancel)?;
         }
+        if cancel.load(Relaxed) { return Err(bad("CANCELED")); }
         let fin = dir.join(if fs::symlink_metadata(dir.join(name)).is_ok() { free_name(dir, name) } else { name.to_owned() });
         fs::rename(&tmp, &fin)?;
         Ok(fin)
@@ -586,10 +591,16 @@ fn page<'a>(it: impl Iterator<Item = (usize, Value)> + 'a) -> (Vec<Value>, Value
 fn from(c: Option<String>) -> R<usize> { c.map(|c| c.parse().map_err(|_| InvalidMessage)).transpose().map(Option::unwrap_or_default) }
 fn rel_dir(root: &Path, rel: &str) -> PathBuf { rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c)) }
 
+struct Unz { owner: Pk, conn: Option<ConnId>, cancel: Arc<AtomicBool> }
+
 pub struct Files {
     data_dir: PathBuf, pub lim: Limits, pub env: Env,
     t: HashMap<Fid, T>,
     b: HashMap<Fid, B>,
+    /// Extrações `folder_zip` em andamento fora do laço do canal.
+    unz: HashMap<Fid, Unz>,
+    unz_tx: mpsc::Sender<(Fid, Value)>,
+    unz_rx: mpsc::Receiver<(Fid, Value)>,
     /// Cursor de `fs_list` → (pasta, posição, expira_em).
     cursors: HashMap<String, (Option<PathBuf>, usize, u64)>,
     /// Cancelados/pausados: (conexão, último tráfego); frames em trânsito ignorados por `cancel_grace_ms` (§8).
@@ -599,7 +610,8 @@ impl Files {
     pub fn data_dir(&self) -> &Path { &self.data_dir }
     /// Varre o staging (§5): manifesto ilegível ou versão desconhecida → pasta descartada; temporários órfãos listados removidos.
     pub fn open(data_dir: &Path, lim: Limits, env: Env, now: u64) -> Files {
-        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), cursors: HashMap::new(), gone: HashMap::new() };
+        let (unz_tx, unz_rx) = mpsc::channel();
+        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), unz: HashMap::new(), unz_tx, unz_rx, cursors: HashMap::new(), gone: HashMap::new() };
         let root = data_dir.join("staging");
         let _ = fs::create_dir_all(&root);
         for e in fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -683,6 +695,10 @@ impl Files {
             },
             Req::Cancel(fid) => match self.t.get(&fid) {
                 Some(t) if t.owner == *pk => { self.delete(&fid, now); Ok((json!({"type":"file_cancel_ok","file_id":uuid_str(&fid)}), vec![])) }
+                None if self.unz.get(&fid).is_some_and(|u| u.owner == *pk) => {
+                    if let Some(u) = self.unz.remove(&fid) { u.cancel.store(true, Relaxed); }
+                    Ok((json!({"type":"file_cancel_ok","file_id":uuid_str(&fid)}), vec![]))
+                }
                 _ => Err(NotFound),
             },
         };
@@ -995,6 +1011,23 @@ impl Files {
         Ok((ok, vec![]))
     }
 
+    fn start_unpack(&mut self, fid: Fid, conn: Option<ConnId>, owner: Pk, saved: String) -> Value {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.unz.insert(fid, Unz { owner, conn, cancel: cancel.clone() });
+        let (tx, on) = (self.unz_tx.clone(), self.env.on_unpack);
+        std::thread::spawn(move || {
+            let path = unpack(Path::new(&saved), &fid, &cancel, on).map(|p| p.to_string_lossy().into_owned()).unwrap_or(saved);
+            let _ = tx.send((fid, json!({"type":"file_complete","file_id":uuid_str(&fid),"path":path})));
+        });
+        json!({"type":"file_extracting","file_id":uuid_str(&fid)})
+    }
+    fn finish_ok(&mut self, fid: &Fid, saved: String, now: u64) -> Value {
+        let t = &self.t[fid];
+        let (u, conn, owner) = (t.unzip, t.conn, t.owner);
+        self.delete(fid, now);
+        if u { self.start_unpack(*fid, conn, owner, saved) } else { json!({"type":"file_complete","file_id":uuid_str(fid),"path":saved}) }
+    }
+
     /// §5: hash total, identidade do diretório, temporário (outro volume) e rename sem/com substituição.
     fn finalize(&mut self, fid: &Fid, now: u64) -> Value {
         let (st, fail, same, pre, ms) = (self.staging(fid), self.env.fail_io, self.env.same_volume, self.env.pre_verify, self.lim.net_ms);
@@ -1020,7 +1053,7 @@ impl Files {
             t.file = None;
             if is_net(&t.dir) && !fail {
                 match net_put(part.clone(), tmp, fin, t.overwrite, t.sha, pre, ms) {
-                    Ok(()) => { let u = t.unzip; self.delete(fid, now); return complete(fid, saved, u); }
+                    Ok(()) => return self.finish_ok(fid, saved, now),
                     Err(e) => { t.file = fs::OpenOptions::new().read(true).write(true).open(&part).ok(); break 'f e; }
                 }
             }
@@ -1033,7 +1066,7 @@ impl Files {
                 Ok(tmp.clone())
             })().and_then(|src| move_file(&src, &fin, t.overwrite));
             match r {
-                Ok(()) => { let u = t.unzip; self.delete(fid, now); return complete(fid, saved, u); }
+                Ok(()) => return self.finish_ok(fid, saved, now),
                 Err(e) => {
                     rm(&tmp);
                     t.file = fs::OpenOptions::new().read(true).write(true).open(&part).ok();
@@ -1228,6 +1261,13 @@ impl Files {
             now >= last + ttl
         }).map(|(k, _)| *k).collect();
         for bid in old { self.batch_delete(&bid, now); }
+        while let Ok((fid, v)) = self.unz_rx.try_recv() {
+            if let Some(u) = self.unz.remove(&fid) && let Some(c) = u.conn {
+                let ex = self.track(std::slice::from_ref(&v), now);
+                out.push((c, v));
+                out.extend(ex.into_iter().map(|e| (c, e)));
+            }
+        }
         self.cursors.retain(|_, c| c.2 > now);
         let g = self.lim.cancel_grace_ms;
         self.gone.retain(|_, x| now <= x.1 + g);
@@ -1237,6 +1277,7 @@ impl Files {
     pub fn disconnect(&mut self, conn: ConnId, now: u64) {
         let fids: Vec<_> = self.t.iter().filter(|(_, t)| t.conn == Some(conn)).map(|(k, _)| *k).collect();
         for fid in fids { self.detach(&fid, now); }
+        self.unz.retain(|_, u| if u.conn == Some(conn) { u.cancel.store(true, Relaxed); false } else { true });
         self.gone.retain(|_, x| x.0 != conn);
         for b in self.b.values_mut().filter(|b| b.conn == Some(conn)) { b.conn = None; }
     }
@@ -1244,6 +1285,7 @@ impl Files {
     pub fn revoke(&mut self, pk: &Pk, now: u64) {
         let fids: Vec<_> = self.t.iter().filter(|(_, t)| t.owner == *pk).map(|(k, _)| *k).collect();
         for fid in fids { self.delete(&fid, now); }
+        self.unz.retain(|_, u| if u.owner == *pk { u.cancel.store(true, Relaxed); false } else { true });
         let bs: Vec<_> = self.b.iter().filter(|(_, b)| b.owner == *pk).map(|(k, _)| *k).collect();
         for bid in bs { self.batch_delete(&bid, now); }
     }
@@ -1350,6 +1392,13 @@ mod tests {
         for (n, b) in entries { w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap(); io::Write::write_all(&mut w, b).unwrap(); }
         w.finish().unwrap().into_inner()
     }
+    fn wait_complete(f: &mut Files, now: u64) -> Value {
+        for _ in 0..200 {
+            if let Some(v) = ticked(f, now).into_iter().find(|v| v["type"] == "file_complete") { return v; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("file_complete não chegou");
+    }
     #[test] fn folder_zip_extracts_without_overwrite_and_rejects_slip() {
         let d = tmp();
         let mut f = files(&d);
@@ -1357,7 +1406,8 @@ mod tests {
             let fid = new_fid();
             req(f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"pasta.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
                 "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(data)),"overwrite":false}), NOW);
-            send_all(f, fid, data).pop().unwrap()
+            assert_eq!(send_all(f, fid, data).pop().unwrap()["type"], "file_extracting");
+            wait_complete(f, NOW + 200)
         };
         fs::create_dir(d.0.join("pasta")).unwrap();
         let done = up(&mut f, &zip_of(&[("a.txt", b"um"), ("sub/b.txt", b"dois")]));
@@ -1368,6 +1418,80 @@ mod tests {
         assert!(done["path"].as_str().unwrap().ends_with(".zip"), "fica o ZIP");
         assert!(!d.0.join("fora.txt").exists() && !d.0.join("../fora.txt").exists());
         assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")), "sem temporário");
+    }
+    #[test] fn folder_zip_extract_does_not_block_channel() {
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        ENTERED.store(false, Relaxed);
+        RELEASE.store(false, Relaxed);
+        let d = tmp();
+        let mut f = files(&d);
+        f.env.on_unpack = |_| {
+            ENTERED.store(true, Relaxed);
+            while !RELEASE.load(Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        };
+        let data = zip_of(&[("a.txt", b"conteudo")]);
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"grande.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+            "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(&data)),"overwrite":false}), NOW);
+        assert_eq!(send_all(&mut f, fid, &data).pop().unwrap()["type"], "file_extracting");
+        for _ in 0..200 { if ENTERED.load(Relaxed) { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(ENTERED.load(Relaxed), "extração iniciou em outra thread");
+        // Enquanto a extração está pausada, o canal responde outro pedido sem bloquear.
+        let (list, _) = req(&mut f, 1, &PK, json!({"type":"fs_list","path":d.0.to_str(),"session_id":null}), NOW + 150);
+        assert_eq!(list["type"], "fs_list_ok");
+        RELEASE.store(true, Relaxed);
+        let done = wait_complete(&mut f, NOW + 200);
+        assert_eq!(done["path"], json!(d.0.join("grande").to_str()));
+        assert_eq!(fs::read(d.0.join("grande/a.txt")).unwrap(), b"conteudo");
+    }
+    #[test] fn folder_zip_failure_and_cancel_keep_zip_and_delete_partial() {
+        let d = tmp();
+        let mut f = files(&d);
+        // 1) Falha no meio da extração (CRC adulterado no 2º arquivo após gravar o 1º): apaga parcial e mantém o ZIP.
+        let mut bad = {
+            let mut w = zip::ZipWriter::new(io::Cursor::new(vec![]));
+            let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            w.start_file("a.txt", opt).unwrap(); io::Write::write_all(&mut w, b"primeiro").unwrap();
+            w.start_file("b.txt", opt).unwrap(); io::Write::write_all(&mut w, b"segundo-arquivo-corrompido").unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        let pos = bad.windows(b"segundo".len()).position(|w| w == b"segundo").unwrap();
+        bad[pos] ^= 0xff;
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"quebrado.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+            "size_bytes":bad.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(bad.len() as u64),"sha256":hex(&sha(&bad)),"overwrite":false}), NOW);
+        assert_eq!(send_all(&mut f, fid, &bad).pop().unwrap()["type"], "file_extracting");
+        let done = wait_complete(&mut f, NOW + 200);
+        assert_eq!(done["path"], json!(d.0.join("quebrado.zip").to_str()));
+        assert_eq!(fs::read(d.0.join("quebrado.zip")).unwrap(), bad);
+        assert!(!d.0.join("quebrado").exists());
+        assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")));
+
+        // 2) Cancelamento durante a extração: apaga parcial e mantém o ZIP.
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        ENTERED.store(false, Relaxed);
+        RELEASE.store(false, Relaxed);
+        f.env.on_unpack = |_| {
+            ENTERED.store(true, Relaxed);
+            while !RELEASE.load(Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        };
+        let ok_zip = zip_of(&[("a.txt", b"ok")]);
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"cancelar.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+            "size_bytes":ok_zip.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(ok_zip.len() as u64),"sha256":hex(&sha(&ok_zip)),"overwrite":false}), NOW);
+        assert_eq!(send_all(&mut f, fid, &ok_zip).pop().unwrap()["type"], "file_extracting");
+        for _ in 0..200 { if ENTERED.load(Relaxed) { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert_eq!(req(&mut f, 1, &PK, json!({"type":"file_cancel","file_id":uuid_str(&fid)}), NOW + 150).0["type"], "file_cancel_ok");
+        RELEASE.store(true, Relaxed);
+        for _ in 0..100 {
+            if fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(d.0.join("cancelar.zip")).unwrap(), ok_zip);
+        assert!(!d.0.join("cancelar").exists());
+        assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")));
     }
     fn ticked(f: &mut Files, now: u64) -> Vec<Value> { f.tick(now).into_iter().map(|x| x.1).collect() }
     /// Envia todos os chunks e força o commit por tempo.

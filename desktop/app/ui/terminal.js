@@ -20,6 +20,8 @@ const MSG = {
   NOT_CONNECTED: "Sem conexão com este PC.",
   IO_ERROR: "Não foi possível gravar os dados do app.",
   CLIPBOARD: "Não foi possível usar a área de transferência.",
+  SHA_MISMATCH: "o arquivo mudou durante o envio; enviando de novo",
+  HASH_MISMATCH: "o arquivo mudou durante o envio; enviando de novo",
 };
 const msg = (code) => MSG[code] || "Algo deu errado. Tente de novo.";
 
@@ -1606,7 +1608,7 @@ function xferWait(job, name) {
     xferJobs[job] = (j) => {
       if (j.state === "done") { delete xferJobs[job]; ok(j.final_path); }
       else if (j.state === "error" || j.state === "canceled") { delete xferJobs[job]; no(j.state === "canceled" ? "CANCELED" : j.error); }
-      else banner(`Enviando ${name}… ${j.total ? Math.floor(100 * j.done / j.total) : 0}%`, "", [["Cancelar", () => invoke("xfer_cancel", { job })]]);
+      else banner(j.status ? `${name}: ${j.status}` : `Enviando ${name}… ${j.total ? Math.floor(100 * j.done / j.total) : 0}%`, "", [["Cancelar", () => invoke("xfer_cancel", { job })]]);
     };
   });
 }
