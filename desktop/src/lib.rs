@@ -76,6 +76,23 @@ async fn remote_fingerprint(pc: &impl PeerConnection) -> Result<[u8; 32]> {
     let certs = pc.sctp().await.ok_or("sctp")?.transport().get_remote_certificates().await?;
     Ok(Sha256::digest(certs.first().ok_or("no remote certificate")?).into())
 }
+/// Só o tipo da mensagem recusada, nunca o conteúdo: `type` do JSON (até 32 caracteres seguros)
+/// ou, se não der para ler, o tamanho e o primeiro byte em hex.
+fn rejected_kind(data: &[u8]) -> String {
+    let ty = serde_json::from_slice::<Value>(data).ok().and_then(|v| v["type"].as_str().map(str::to_owned));
+    match ty {
+        Some(t) => t.chars().take(32).map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '?' }).collect(),
+        None => format!("ilegível ({} bytes, 0x{:02x})", data.len(), data.first().copied().unwrap_or(0)),
+    }
+}
+/// Tipos do par ICE escolhido, `local/remoto` (host, srflx, prflx, relay): relay = passou pelo TURN.
+async fn ice_pair(pc: &impl PeerConnection) -> String {
+    let Some(sctp) = pc.sctp().await else { return "?".into() };
+    match sctp.transport().ice_transport().get_selected_candidate_pair().await {
+        Ok(Some(p)) => format!("{}/{}", p.local().typ, p.remote().typ),
+        _ => "?".into(),
+    }
+}
 fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
     // Acima de PAUSE o envio de saída já para (C3 §6); o limite só evita `send` bloqueante no loop.
     PeerConnectionBuilder::new()
@@ -266,11 +283,18 @@ impl Hub {
         self.dirty = true;
         Ok(sid)
     }
+    fn agent_profiles(&self) -> Vec<appdata::settings::AgentProfile> {
+        self.store.as_ref().and_then(|p| p.parent()).map(appdata::settings::agent_profiles).unwrap_or_else(appdata::settings::default_agents)
+    }
+    fn agent_known(&self, a: &str) -> bool {
+        proto::AGENTS.contains(&a) || self.agent_profiles().iter().any(|x| x.id == a)
+    }
     /// Inicia (ou retoma) o CLI de IA dentro do shell da sessão; o id da conversa é o id da sessão.
     fn start_ai(&mut self, sid: Sid, agent: String, args: String, resume: bool) {
         let id = proto::uuid_str(&sid);
+        let cmd = self.agent_profiles().into_iter().find(|a| a.id == agent).map(|a| a.command);
         let resume = resume && (matches!(agent.as_str(), "codex" | "antigravity") || conversation_exists(&agent, &id));
-        self.s.type_in(&sid, format!("{}\r", ai_cmd(&agent, &args, &id, resume)).as_bytes());
+        self.s.type_in(&sid, format!("{}\r", ai_cmd_with(&agent, cmd.as_deref(), &args, &id, resume)).as_bytes());
         self.ai.insert(sid, (agent, args));
         self.dirty = true;
     }
@@ -317,7 +341,7 @@ impl Hub {
             if dormant { out.extend_from_slice(SSH_DORMANT.as_bytes()); }
             self.pty(sid, conpty::Ev::Output(out));
             if dormant { self.quiet_exit = true; self.pty(sid, conpty::Ev::Exit(0)); self.quiet_exit = false; continue; }
-            if let Some(a) = x.agent.filter(|a| proto::AGENTS.contains(&a.as_str())) { self.start_ai(sid, a, x.args, true); }
+            if let Some(a) = x.agent.filter(|a| proto::valid_agent_id(a)) { self.start_ai(sid, a, x.args, true); }
         }
     }
     fn deliver(&mut self, outs: impl IntoIterator<Item = (ConnId, Out)>) {
@@ -454,6 +478,9 @@ impl Hub {
             Req::Create { profile_id, cols, rows, label, cwd, agent, args, resume_id, ssh } => {
                 let cwd = cwd.map(PathBuf::from);
                 if cwd.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) { return Err(auth::Error::NotFound); }
+                if let Some(ref a) = agent && !self.agent_known(a) {
+                    return Err(auth::Error::InvalidMessage);
+                }
                 // `resume_id`: mesmo id da sessão encerrada; o CLI retoma a conversa (`--resume`). Id ainda vivo é INVALID_MESSAGE.
                 let sid = match ssh {
                     Some(t) => self.open_ssh(resume_id, t, cwd, label, cols, rows, now)?,
@@ -462,20 +489,25 @@ impl Hub {
                 if let Some(a) = agent { self.start_ai(sid, a, args.unwrap_or_default(), resume_id.is_some()); self.note_agent(&sid); self.save(); }
                 json!({"type":"session_create_ok","session_id":proto::uuid_str(&sid)})
             }
-            Req::List { info } => json!({"type":"session_list_ok","sessions":self.s.list().into_iter().map(|mut x| {
+            Req::List { info } => {
+                let mut res = json!({"type":"session_list_ok","sessions":self.s.list().into_iter().map(|mut x| {
                     // Pasta e git vão na lista: o card mostra e copia (campos opcionais, celular ignora).
                     if !info { return x; }
                     let sid = auth::uuid_bytes(x["session_id"].as_str().unwrap_or_default());
                     // SSH: destino vai junto (a UI acha o servidor mesmo após reiniciar); pasta é remota, git roda lá pela UI.
                     let ssh = sid.and_then(|s| self.ssh.get(&s));
                     if let Some(t) = ssh { x["ssh"] = json!({"user": t.user, "host": t.host, "port": t.port}); }
+                    if let Some((agent, _)) = sid.and_then(|s| self.ai.get(&s)) { x["agent"] = agent.clone().into(); }
                     if let Some(d) = sid.and_then(|s| self.cwds.get(&s)) {
                         x["cwd"] = d.to_string_lossy().into_owned().into();
                         if ssh.is_none() && let Some(g) = git_cached(d) { x["git"] = g; }
                     }
                     x
                 }).collect::<Vec<_>>(),
-                "profiles":self.profiles.iter().map(|(id, p)| json!({"profile_id":id,"label":p.label})).collect::<Vec<_>>()}),
+                "profiles":self.profiles.iter().map(|(id, p)| json!({"profile_id":id,"label":p.label})).collect::<Vec<_>>()});
+                if info { res["agents"] = serde_json::to_value(self.agent_profiles()).unwrap_or_default(); }
+                res
+            }
             Req::Attach { session_id, from_offset, size } => {
                 let (ok, mut outs) = self.s.attach(conn, pk, session_id, from_offset, size, now)?;
                 self.sync(&session_id);
@@ -488,7 +520,14 @@ impl Hub {
             Req::Detach(sid) => self.s.detach(conn, sid, now)?,
             Req::Close(sid) => { let ok = self.s.close(sid)?; self.forget(&[sid]); self.dirty = true; ok }
             Req::Focus(_) => unreachable!("tratado na conexão"),
-            Req::Rename { session_id, label } => { self.dirty = true; self.s.rename(session_id, label)? }
+            Req::Rename { session_id, label } => {
+                let ok = self.s.rename(session_id, label)?;
+                // Nome é do host: grava já e atualiza o registro do agente (a retomada usa o nome novo).
+                self.dirty = true;
+                self.save();
+                if self.ai.contains_key(&session_id) { self.note_agent(&session_id); }
+                ok
+            }
             Req::Extra(r) => {
                 if matches!(r, extras::Req::AgentList { ext: true }) { self.waiting_subs.insert(conn); }
                 self.extra(r, now)?
@@ -523,7 +562,7 @@ impl Hub {
                 if !self.ai.contains_key(&session_id) {
                     let a = p.saved_agents().into_iter().find(|a| a.session_id == session_id).ok_or(auth::Error::NotFound)?;
                     // Mesmas regras do `session_create`: o registro vem do disco, não do proto.
-                    if !proto::AGENTS.contains(&a.agent.as_str()) || !proto::valid_args(&a.args) { return Err(auth::Error::InvalidMessage); }
+                    if !self.agent_known(&a.agent) || !proto::valid_args(&a.args) { return Err(auth::Error::InvalidMessage); }
                     let cwd = a.cwd.map(PathBuf::from).filter(|d| d.is_dir());
                     let label = Some(a.label).filter(|l| !l.is_empty()).map(|l| l.chars().take(64).collect());
                     let profile = pick(a.profile_id.as_deref())?;
@@ -537,10 +576,11 @@ impl Hub {
                 extras::session_ok("agent_resume_ok", &session_id)
             }
             X::AgentCreate { agent, args, cwd, label, cols, rows } => {
-                // Mesmas regras do `session_create` com agente (já validados no parse): pasta absoluta que existe.
+                // Mesmas regras do `session_create` com agente: agente conhecido/cadastrado e pasta absoluta que existe.
+                if !self.agent_known(&agent) { return Err(auth::Error::InvalidMessage); }
                 let dir = cwd.as_ref().map(PathBuf::from);
                 if dir.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) { return Err(auth::Error::NotFound); }
-                let label = label.unwrap_or_else(|| extras::agent_label(cwd.as_deref(), &agent));
+                let label = label.unwrap_or_else(|| extras::agent_label(cwd.as_deref()));
                 let profile = pick(None)?;
                 let sid = self.open(None, &profile, dir, Some(label), cols, rows, now)?;
                 self.start_ai(sid, agent, args, false);
@@ -603,7 +643,12 @@ impl Hub {
                 extras::ssh_key_list_ok(&root.to_string_lossy(), &shown, &dirs, &keys)
             }
             X::AgentDefaultGet => extras::agent_default_ok(p.agent_default().as_ref()),
-            X::AgentArgs(agent) => extras::agent_args_ok(&agent, &p.agent_args_used(&agent), agent_installed(&agent)),
+            X::AgentArgs(agent) => {
+                let found = self.agent_profiles().into_iter().find(|a| a.id == agent);
+                let custom: Option<Vec<(String, String)>> = found.as_ref().map(|a| a.options.iter().map(|o| (o.value.clone(), o.label.clone())).collect());
+                let inst = found.as_ref().map_or_else(|| agent_installed(&agent), |a| appdata::settings::cmd_installed(&a.command));
+                extras::agent_args_ok_with(&agent, &p.agent_args_used(&agent), inst, custom.as_deref())
+            }
             X::AgentDefaultSet(d) => { p.agent_default_save(&d).map_err(|c| extras::code(&c))?; extras::empty_ok("agent_default_set_ok") }
             X::AgentIconGet(a) => extras::agent_icon_ok(&a, p.agent_icon(&a).as_deref()),
             X::AgentIconSet { agent, image } => { p.agent_icon_save(&agent, image.as_deref()).map_err(|c| extras::code(&c))?; extras::empty_ok("agent_icon_set_ok") }
@@ -739,17 +784,20 @@ fn conversation_exists(agent: &str, id: &str) -> bool {
 /// Linha digitada no shell para iniciar/retomar o agente. `args` já validado no proto (sem metacaracteres de shell).
 // ponytail: codex não aceita id na criação; retoma a última conversa da pasta (`resume --last`).
 // ponytail: antigravity (`agy`) também não recebe id; `--continue` retoma a última da pasta, não a exata.
-fn ai_cmd(agent: &str, args: &str, id: &str, resume: bool) -> String {
+fn ai_cmd_with(agent: &str, command: Option<&str>, args: &str, id: &str, resume: bool) -> String {
     let base = match (agent, resume) {
-        ("antigravity", false) => "agy".to_owned(),
-        ("antigravity", true) => "agy --continue".to_owned(),
-        ("codex", false) => "codex".to_owned(),
-        ("codex", true) => "codex resume --last".to_owned(),
-        (a, false) => format!("{a} --session-id {id}"),
-        (a, true) => format!("{a} --resume {id}"),
+        ("antigravity", false) => command.unwrap_or("agy").to_owned(),
+        ("antigravity", true) => format!("{} --continue", command.unwrap_or("agy")),
+        ("codex", false) => command.unwrap_or("codex").to_owned(),
+        ("codex", true) => format!("{} resume --last", command.unwrap_or("codex")),
+        ("claude" | "openclaude", false) => format!("{} --session-id {id}", command.unwrap_or(agent)),
+        ("claude" | "openclaude", true) => format!("{} --resume {id}", command.unwrap_or(agent)),
+        (_, _) => command.unwrap_or(agent).to_owned(),
     };
     if args.trim().is_empty() { base } else { format!("{base} {}", args.trim()) }
 }
+#[cfg(test)]
+fn ai_cmd(agent: &str, args: &str, id: &str, resume: bool) -> String { ai_cmd_with(agent, None, args, id, resume) }
 #[test]
 fn ai_cmd_resume() {
     assert_eq!(ai_cmd("claude", " --model x ", "u1", false), "claude --session-id u1 --model x");
@@ -757,6 +805,8 @@ fn ai_cmd_resume() {
     assert_eq!(ai_cmd("codex", "", "u1", true), "codex resume --last");
     assert_eq!(ai_cmd("antigravity", "--mode plan", "u1", false), "agy --mode plan");
     assert_eq!(ai_cmd("antigravity", "", "u1", true), "agy --continue");
+    assert_eq!(ai_cmd_with("gemini", Some("gemini"), "--yolo", "u1", false), "gemini --yolo");
+    assert_eq!(ai_cmd_with("gemini", Some("gemini"), "", "u1", true), "gemini");
     let s: Saved = serde_json::from_str(r#"{"id":"a","profile":"p","label":"","cwd":null,"cols":1,"rows":1,"tail":""}"#).unwrap();
     assert_eq!((s.agent, s.args), (None, String::new()));
 }
@@ -963,7 +1013,11 @@ async fn c3_message(ch: &Arc<dyn DataChannel>, id: &str, host: &Host, l: &mut Li
         Ok(Control::Request { request_id, req }) => (request_id, req),
         Ok(Control::Error { request_id: Some(_), .. }) => return Ok(None),
         Ok(Control::Error { request_id: None, .. }) => return Err("peer fatal error".into()),
-        Err(e) => return Ok(Some(e)),
+        // Tipo desconhecido com envelope válido: NOT_FOUND para o pedido, conexão segue (ticket 040).
+        Err(e) => match proto::unknown_request(t, id) {
+            Some(rid) => { ch.send_text(&proto::encode_control(id, Some(&rid), proto::error(NotFound))).await?; return Ok(None) }
+            None => return Ok(Some(e)),
+        },
     };
     // §7: todo pedido confere a trust store (a releitura do arquivo é o tick de 1 s).
     if let Err(e) = host.check_trusted(&l.pk) { return Ok(Some(e)); }
@@ -1236,6 +1290,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                     match event {
                         Some(DataChannelEvent::OnOpen) => {
                             opened = true; channel_open.notify_one();
+                            hlog(&format!("tentativa {id}: par ICE {}", ice_pair(&pc).await));
                             match (remote_fingerprint(&pc).await, host.reload()) {
                                 (Err(_), _) => auth::Error::Unauthorized,
                                 (_, Err(_)) => auth::Error::IoError,
@@ -1247,7 +1302,9 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                         }
                         Some(DataChannelEvent::OnMessage(m)) => match hs.as_mut() {
                             Some(h) if h.state() == auth::State::Authenticated => {
-                                match tokio::time::timeout(Duration::from_secs(2), c3_message(ch, id, &host, live.as_mut().unwrap(), &m.data, m.is_string)).await?? { Some(e) => e, None => continue }
+                                match tokio::time::timeout(Duration::from_secs(2), c3_message(ch, id, &host, live.as_mut().unwrap(), &m.data, m.is_string)).await?? {
+                                    Some(auth::Error::InvalidMessage) => { hlog(&format!("tentativa {id}: INVALID_MESSAGE em {}", rejected_kind(&m.data))); auth::Error::InvalidMessage }
+                                    Some(e) => e, None => continue }
                             }
                             Some(h) => {
                                 let parsed = if m.is_string { std::str::from_utf8(&m.data).map_err(|_| auth::Error::InvalidMessage).and_then(|t| auth::parse_msg(t, id)) } else { Err(auth::Error::InvalidMessage) };
@@ -1268,6 +1325,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                                         }
                                         continue;
                                     }
+                                    Err(auth::Error::InvalidMessage) => { hlog(&format!("tentativa {id}: INVALID_MESSAGE no handshake em {}", rejected_kind(&m.data))); auth::Error::InvalidMessage }
                                     Err(e) => e,
                                 }
                             }
@@ -1489,7 +1547,7 @@ pub fn revoke_offline(data_dir: &Path, client_pk: [u8; 32]) -> std::result::Resu
     host.revoke(client_pk).map_err(|e| e.code().into())
 }
 /// Laço de presença (SPEC-C1-presenca §8): um WS na sala com várias tentativas em paralelo; ao cair, reabre.
-/// Backoff 1 s dobrando até 30 s; zera depois de um `ready`.
+/// Backoff 1 s dobrando até 300 s (5 min, commit 861eb30); zera depois de um `ready`.
 async fn presence(i: &Inner) {
     let mut stop = i.stop.subscribe();
     let mut backoff = Duration::from_secs(1);
@@ -1510,6 +1568,15 @@ async fn presence(i: &Inner) {
 }
 #[cfg(test)]
 mod tests {
+    /// 037: o log de INVALID_MESSAGE traz só o tipo, nunca o conteúdo.
+    #[test]
+    fn rejected_kind_so_tipo() {
+        use super::rejected_kind;
+        assert_eq!(rejected_kind(br#"{"type":"session_input","data":"segredo"}"#), "session_input");
+        assert_eq!(rejected_kind(br#"{"type":"a b\n"}"#), "a?b?");
+        assert_eq!(rejected_kind(b"\x7fsegredo"), "ilegível (8 bytes, 0x7f)");
+        assert!(!rejected_kind(br#"{"data":"segredo"}"#).contains("segredo"));
+    }
     /// Mesmo vetor de `signaling/signaling.test.ts` (Node `createHmac('sha1','s3cret')`), sem ler o `.env` real.
     #[test]
     fn turn_env_hmac_e_relay() {
@@ -1576,6 +1643,26 @@ TURN_TTL_S=21600
         let _ = b.s.close(keep);
         let _ = std::fs::remove_dir_all(dir);
     }
+    /// Renomear grava no host na hora: reiniciar o daemon logo depois mantém o nome novo.
+    #[test]
+    fn rename_grava_no_host() {
+        let dir = std::env::temp_dir().join(format!("live-cmd-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("sessions.json");
+        let prof = || vec![("test-cmd".to_string(), Profile { label: "cmd".into(), command: "cmd.exe".into(), osc: false })];
+        let mut a = Hub { profiles: prof(), store: Some(store.clone()), ..Default::default() };
+        let sid = a.open(None, "test-cmd", None, Some("velho".into()), 80, 24, now_ms()).unwrap();
+        a.request(1, [0; 32], Req::Rename { session_id: sid, label: "novo".into() }, now_ms()).unwrap();
+        let saved = read_saved(&store);
+        assert_eq!(saved.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["novo"], "sem esperar o debounce");
+        let _ = a.s.close(sid);
+        let mut b = Hub { profiles: prof(), ..Default::default() };
+        b.restore(saved);
+        assert_eq!(b.s.saved(0)[0].1, "novo");
+        let _ = b.s.close(sid);
+        let _ = std::fs::remove_dir_all(dir);
+    }
     /// Retomar agente encerrado: `session_create` com `resume_id` recria a sessão com o mesmo id; id vivo é recusado.
     #[test]
     fn create_resume_keeps_id() {
@@ -1628,13 +1715,13 @@ TURN_TTL_S=21600
         assert_eq!(h.prof.get(&[0x6b; 16]).map(String::as_str), Some("test-b"), "perfil gravado, não o primeiro");
         assert!(matches!(h.extra(X::AgentResume { session_id: [0x6c; 16], cols: 80, rows: 24 }, now_ms()), Err(auth::Error::InvalidMessage)), "args do disco com metacaractere");
         assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == [0x6b; 16]), "retomar pelo celular grava no registro");
-        // Nova sessão de agente pelo celular: primeiro perfil, rótulo `<pasta> · <agente>`, registrada no provedor.
+        // Nova sessão de agente pelo celular: primeiro perfil, rótulo `<pasta>` (sem nome do agente), registrada no provedor.
         let dir = std::env::temp_dir().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
         let v = h.extra(X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(dir.clone()), label: None, cols: 80, rows: 24 }, now_ms()).unwrap();
         let created = auth::uuid_bytes(v["session_id"].as_str().unwrap()).unwrap();
         assert_eq!(h.prof.get(&created).map(String::as_str), Some("test-a"));
         let folder = dir.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap().to_owned();
-        assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == created && x.1 == "codex" && x.2 == format!("{folder} · codex")));
+        assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == created && x.1 == "codex" && x.2 == folder));
         assert!(matches!(h.extra(X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(r"C:\nao\existe\x".into()), label: None, cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)));
         // Remover: fecha o terminal e tira do registro.
         h.extra(X::AgentRemove { session_id: created }, now_ms()).unwrap();
@@ -2422,6 +2509,28 @@ a=max-message-size:1024
     }
     /// S2 (P14): dois clientes negociam ao mesmo tempo na mesma ws de presença; cada um tem C2 próprio,
     /// ecoa C3 em paralelo, e a queda de um não derruba o outro nem o socket de presença.
+    /// 038 (keepalive de 4bc9e50): WS de presença conectado que para de mandar quadros sai com
+    /// "websocket silent" após 75 s, para o laço reconectar. Relógio pausado: não espera 75 s reais.
+    #[tokio::test(flavor = "current_thread")]
+    async fn presenca_silenciosa_75s_reconecta() {
+        let (host, _path, _tmp) = store("silent");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move { run(&format!("ws://127.0.0.1:{port}"), ROOM, host, &Link::default(), tokio::sync::watch::channel(false).1, &mut Vec::new(), false).await });
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        assert!(envelope_any(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap()["type"] == "hello");
+        // Worker mudo: não lê (sem pong automático) nem escreve. Só agora pausa, depois do connect real.
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let err = task.await.unwrap().unwrap_err().to_string();
+        assert_eq!(err, "websocket silent");
+        let took = start.elapsed();
+        // Checagem só no tick do ping (30/60/90 s): o primeiro tick com > 75 s mudo é o de 90 s.
+        assert!(took > Duration::from_secs(75) && took < Duration::from_secs(91), "{took:?}");
+        drop(ws);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn s2_two_clients_simultaneous() {
         let _heavy = HEAVY.lock().await;

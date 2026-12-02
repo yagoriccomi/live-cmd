@@ -261,6 +261,7 @@ async function loadSettings() {
   $("prof-body").replaceChildren(...list.map(profRow));
   $("prof-table").hidden = false;
   $("prof-msg").textContent = "";
+  window.loadAgentSettings?.();
 }
 
 // ---------- Editor de perfis (F4) ----------
@@ -292,6 +293,7 @@ $("prof-save").onclick = async () => {
     $("prof-body").replaceChildren(...saved.map(profRow));
     $("prof-default").hidden = true; $("prof-err").hidden = true;
     $("prof-msg").textContent = "Perfis salvos. Valem para os próximos terminais.";
+    window.setLocalProfiles?.(saved);
     // O host reinicia para reler os perfis: atualiza o menu "+ Nova sessão" quando ele voltar.
     for (const ms of [1500, 4000]) setTimeout(() => window.refresh?.("local"), ms);
   } catch { $("prof-e").hidden = false; }

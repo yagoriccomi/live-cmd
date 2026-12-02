@@ -66,21 +66,25 @@ pub struct AiDefault {
 }
 
 /// Mesmas regras do host para agente, comandos extras e pasta; apara espaços e pasta vazia vira `None`.
-fn checked(mut d: AiDefault) -> Result<AiDefault, String> {
+fn checked(dir: &Path, mut d: AiDefault) -> Result<AiDefault, String> {
     d.args = d.args.trim().into();
     d.cwd = d.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
     let cwd_ok = d.cwd.as_ref().is_none_or(|c| c.chars().count() <= 1024 && !c.chars().any(char::is_control));
-    if !crate::AGENTS.contains(&d.agent.as_str()) || !crate::valid_args(&d.args) || !cwd_ok { return Err("INVALID_MESSAGE".into()); }
+    let known = crate::proto::AGENTS.contains(&d.agent.as_str())
+        || crate::appdata::settings::agent_profiles(dir).iter().any(|x| x.id == d.agent);
+    if !crate::proto::valid_agent_id(&d.agent) || !known || !crate::valid_args(&d.args) || !cwd_ok {
+        return Err("INVALID_MESSAGE".into());
+    }
     Ok(d)
 }
 
 /// Padrão salvo; ausente, ilegível ou inválido (arquivo editado à mão) = nenhum.
 pub fn read_default(dir: &Path) -> Option<AiDefault> {
-    std::fs::read(dir.join(DEFAULT_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|d| checked(d).ok())
+    std::fs::read(dir.join(DEFAULT_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|d| checked(dir, d).ok())
 }
 
 pub fn save_default(dir: &Path, d: AiDefault) -> Result<AiDefault, String> {
-    let d = checked(d)?;
+    let d = checked(dir, d)?;
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(dir).map_err(|_| "IO_ERROR")?;
     let tmp = dir.join("agent-default.json.tmp");

@@ -109,6 +109,110 @@ pub fn save_profiles(dir: &Path, list: Vec<Profile>) -> Result<Vec<Profile>, Str
     Ok(out)
 }
 
+/// Opção de linha de comando sugerida para um agente ("Comandos extras").
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AgentOption {
+    pub value: String,
+    #[serde(default)] pub label: String,
+}
+
+/// Agente editável em Configurações > Agentes (`agent-profiles.json`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AgentProfile {
+    #[serde(default)] pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)] pub options: Vec<AgentOption>,
+}
+
+const AGENT_PROFILES_FILE: &str = "agent-profiles.json";
+
+/// CLI disponível no PATH (ou caminho absoluto existente).
+// ponytail: só PATH; %LOCALAPPDATA%\agy\bin fica fora até o lançamento usar caminho absoluto.
+pub fn cmd_installed(cmd: &str) -> bool {
+    let exe = cmd.split_whitespace().next().unwrap_or("").trim_matches('"');
+    if exe.is_empty() { return false; }
+    let p = Path::new(exe);
+    if p.is_absolute() || exe.contains('\\') || exe.contains('/') { return p.is_file(); }
+    let has_ext = p.extension().is_some();
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| {
+        if has_ext { d.join(exe).is_file() }
+        else { ["exe", "cmd", "ps1"].iter().any(|x| d.join(format!("{exe}.{x}")).is_file()) }
+    }))
+}
+
+/// Lista padrão de agentes quando `agent-profiles.json` ainda não existe.
+pub fn default_agents() -> Vec<AgentProfile> {
+    let opts = |id| crate::extras::known_args(id).iter().map(|&(v, l)| AgentOption { value: v.into(), label: l.into() }).collect();
+    let mut v = vec![
+        AgentProfile { id: "claude".into(), label: "Claude Code".into(), command: "claude".into(), options: opts("claude") },
+        AgentProfile { id: "openclaude".into(), label: "OpenClaude".into(), command: "openclaude".into(), options: opts("openclaude") },
+        AgentProfile { id: "codex".into(), label: "Codex".into(), command: "codex".into(), options: opts("codex") },
+    ];
+    if cmd_installed("agy") {
+        v.push(AgentProfile { id: "antigravity".into(), label: "Antigravity".into(), command: "agy".into(), options: opts("antigravity") });
+    }
+    v
+}
+
+/// Lista crua de `agent-profiles.json`: `Ok(None)` = sem arquivo; `Err(linha)` = JSON inválido.
+pub fn agent_profiles_raw(dir: &Path) -> Result<Option<Vec<AgentProfile>>, usize> {
+    let Ok(t) = std::fs::read_to_string(dir.join(AGENT_PROFILES_FILE)) else { return Ok(None) };
+    serde_json::from_str(&t).map(Some).map_err(|e| e.line())
+}
+
+/// Lista efetiva de agentes do host (do disco ou padrão).
+pub fn agent_profiles(dir: &Path) -> Vec<AgentProfile> {
+    agent_profiles_raw(dir).ok().flatten().unwrap_or_else(default_agents)
+}
+
+fn valid_agent_cmd(c: &str) -> bool {
+    !c.is_empty() && c.len() <= 256 && !c.chars().any(char::is_control)
+        && c.chars().all(|ch| ch.is_ascii_alphanumeric() || " ._=/:-,\\\"'".contains(ch))
+}
+
+/// Valida agentes e suas opções, gera ids únicos e grava `agent-profiles.json`.
+pub fn save_agent_profiles(dir: &Path, list: Vec<AgentProfile>) -> Result<Vec<AgentProfile>, String> {
+    if list.len() > 50 { return Err("INVALID_PROFILE".into()); }
+    let mut out: Vec<AgentProfile> = Vec::new();
+    for mut a in list {
+        a.label = a.label.trim().into();
+        a.command = a.command.trim().into();
+        a.id = a.id.trim().to_ascii_lowercase();
+        let n = a.label.chars().count();
+        if n == 0 || n > 40 || !valid_agent_cmd(&a.command) || a.label.chars().any(char::is_control) {
+            return Err("INVALID_PROFILE".into());
+        }
+        let base = if a.id.is_empty() {
+            let s: String = a.label.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let s = s.trim_matches('-').to_owned();
+            if s.is_empty() { "agente".into() } else { s.chars().take(36).collect() }
+        } else {
+            if !crate::proto::valid_agent_id(&a.id) { return Err("INVALID_PROFILE".into()); }
+            a.id.clone()
+        };
+        let prefix: String = base.chars().take(36).collect();
+        a.id = (1..).map(|i| if i == 1 { base.clone() } else { format!("{prefix}-{i}") }).find(|id| out.iter().all(|o| &o.id != id)).unwrap();
+        if a.options.len() > 50 { return Err("INVALID_PROFILE".into()); }
+        let mut opts: Vec<AgentOption> = Vec::new();
+        for o in a.options {
+            let value = o.value.trim().to_owned();
+            let label = o.label.trim().to_owned();
+            if value.is_empty() || !crate::proto::valid_args(&value) || label.chars().count() > 120 || label.chars().any(char::is_control) {
+                return Err("INVALID_PROFILE".into());
+            }
+            if !opts.iter().any(|x| x.value == value) { opts.push(AgentOption { value, label }); }
+        }
+        a.options = opts;
+        out.push(a);
+    }
+    std::fs::create_dir_all(dir).map_err(|_| "IO_ERROR")?;
+    let tmp = dir.join("agent-profiles.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&out).unwrap()).map_err(|_| "IO_ERROR")?;
+    std::fs::rename(&tmp, dir.join(AGENT_PROFILES_FILE)).map_err(|_| "IO_ERROR")?;
+    Ok(out)
+}
+
 /// Shells comuns presentes no PATH (ou Git Bash no local padrão), como sugestões `(rótulo, comando)`.
 pub fn detect_shells() -> Vec<(String, String)> {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -297,6 +401,28 @@ mod tests {
         assert!(save_profiles(&d, vec![]).is_err());
         assert!(save_profiles(&d, vec![p("", &"é".repeat(40), "x")]).is_ok());
         assert!(detect_shells().iter().any(|s| s.1 == "cmd.exe"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn editor_de_agentes() {
+        let d = tmp("agprof");
+        assert_eq!(agent_profiles_raw(&d), Ok(None));
+        assert!(agent_profiles(&d).iter().any(|a| a.id == "claude" && !a.options.is_empty()));
+        let a = |id: &str, l: &str, c: &str, opts: &[(&str, &str)]| AgentProfile {
+            id: id.into(), label: l.into(), command: c.into(),
+            options: opts.iter().map(|&(v, desc)| AgentOption { value: v.into(), label: desc.into() }).collect(),
+        };
+        let out = save_agent_profiles(&d, vec![
+            a("claude", "Claude", "claude", &[("--model opus", "Opus"), ("--model opus", "Dup")]),
+            a("", " Gemini CLI ", "gemini", &[("--yolo", "Sem confirmar")]),
+            a("", "Gemini CLI", "gemini-2", &[]),
+        ]).unwrap();
+        assert_eq!(out.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["claude", "gemini-cli", "gemini-cli-2"]);
+        assert_eq!(out[0].options.len(), 1, "opções repetidas removidas");
+        assert_eq!(agent_profiles(&d), out);
+        assert!(save_agent_profiles(&d, vec![a("", "Ruim", "cmd & calc", &[])]).is_err());
+        assert!(save_agent_profiles(&d, vec![a("", "Ruim", "gemini", &[("& calc", "")])]).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

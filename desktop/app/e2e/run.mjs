@@ -5,7 +5,7 @@
 // Isolado do app do usuário: LIVE_CMD_INSTANCE=e2e (pipe/token próprios, sem instância única) e pasta de dados temporária.
 // Cenários: um arquivo por ticket em specs/NNN-*.mjs, exportando `default async (s, h)`; rodam em ordem de nome.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, existsSync, openSync } from "node:fs";
+import { mkdtempSync, readdirSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,6 +18,8 @@ const data = mkdtempSync(join(tmpdir(), "live-cmd-e2e-"));
 // WebView2 próprio: com a pasta padrão (dev.livecmd.app\EBWebView) o E2E dividia o processo de navegador com o app
 // aberto do usuário e a sessão caía no meio ("browser has closed the connection").
 const env = { ...process.env, LIVE_CMD_INSTANCE: "e2e", LIVE_CMD_DATA_DIR: data, WEBVIEW2_USER_DATA_FOLDER: join(data, "webview") };
+// E2E_SIGNALING=ws://127.0.0.1:8787 usa a sinalização local (`npm run dev` em signaling/); sem ela, o servidor padrão.
+if (process.env.E2E_SIGNALING) writeFileSync(join(data, "app.json"), JSON.stringify({ server: process.env.E2E_SIGNALING }));
 for (const f of [app, termd, edge]) if (!existsSync(f)) { console.error("falta: " + f); process.exit(2); }
 
 const PORT = 4444, base = `http://127.0.0.1:${PORT}`;
@@ -86,6 +88,18 @@ try {
   for (const f of readdirSync(join(here, "specs")).filter((f) => f.endsWith(".mjs") && f.includes(process.env.ONLY || "")).sort()) {
     const t0 = Date.now();
     const spec = (await import(pathToFileURL(join(here, "specs", f)))).default;
+    // Specs não fecham o que abrem; o host aceita 16 sessões (MAX_SESSIONS): mantém só 8.
+    const closed = await h.js(`return (async () => {
+      const old = conns[LOCAL].sessions.slice(0, -8);
+      for (const s of old) {
+        const t = tabs.find((t) => t.conn === LOCAL && t.sid === s.session_id);
+        if (t) await closeTab(t.key);
+        await invoke("term_close", { conn: LOCAL, sessionId: s.session_id }).catch(() => {});
+      }
+      await refresh(LOCAL);
+      return old.length;
+    })()`).catch(() => 0);
+    if (closed) await sleep(1500); // eventos de saída disparam outro refresh, que apagaria sessões falsas do cenário
     // msedgedriver às vezes perde o renderer no meio de `/actions` ("browser has closed the connection"):
     // sessão nova e uma segunda tentativa; a falha não derruba os cenários seguintes.
     for (let n = 1; ; n++) {

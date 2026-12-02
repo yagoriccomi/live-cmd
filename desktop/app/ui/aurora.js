@@ -49,14 +49,14 @@
   window.auroraTerm = () => {
     const all = [...conns[LOCAL].sessions, ...remoteOrder.flatMap((id) => conns[id]?.sessions || [])];
     const live = all.filter((s) => s.state !== "exited");
-    const agents = live.filter((s) => sessionKind(s.label) === "agent").length;
-    const ssh = live.filter((s) => sessionKind(s.label) === "ssh").length;
+    const agents = live.filter((s) => sessionKind(s.label, s.agent) === "agent").length;
+    const ssh = live.filter((s) => sessionKind(s.label, s.agent) === "ssh").length;
     const pcs = remoteOrder.filter((id) => conns[id]?.status.state === "ready").length;
     $("side-sub").textContent = `${plural(live.length, "sessão aberta", "sessões abertas")} · ${plural(agents, "agente", "agentes")}`;
     setStat(3, live.length, `${plural(agents, "agente", "agentes")} · ${ssh} SSH · ${pcs}/${remoteOrder.length} PCs`);
     const t = tabs.find((x) => x.key === active);
     const i = tabs.indexOf(t);
-    $("hero-i").textContent = KIND_ICON[sessionKind(t?.label || t?.title)];
+    $("hero-i").textContent = KIND_ICON[sessionKind(t?.label || t?.title, t?.agent)];
     $("hero-t").textContent = t ? t.title : "Nenhuma sessão aberta";
     $("hero-s").textContent = t ? [dropCwds[t.key], `aba ${i + 1}`].filter(Boolean).join(" · ") : "Escolha uma sessão à esquerda ou crie uma nova.";
     const b = $("hero-b");

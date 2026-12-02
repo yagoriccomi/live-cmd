@@ -65,6 +65,8 @@ pub fn parse_u64(v: &Value) -> R<u64> {
 pub enum Focus { Foreground, Background }
 /// CLIs de IA que `session_create` pode iniciar.
 pub const AGENTS: [&str; 4] = ["claude", "openclaude", "codex", "antigravity"];
+/// Identificador de agente (padrão ou cadastrado em `agent-profiles.json`): slug curto, seguro para arquivo.
+pub fn valid_agent_id(a: &str) -> bool { !a.is_empty() && a.len() <= 40 && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') }
 /// Argumentos extras do agente: vão digitados no shell, então só caracteres sem efeito de shell.
 pub fn valid_args(a: &str) -> bool { a.len() <= 512 && a.chars().all(|c| c.is_ascii_alphanumeric() || " ._=/:-,".contains(c)) }
 #[derive(Debug, Clone, PartialEq)]
@@ -120,7 +122,7 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
         "session_create" => {
             fields(&["profile_id", "cols", "rows"], &["label", "cwd", "agent", "args", "resume_id", "ssh"])?;
             let agent = o.get("agent").map(|_| s("agent").map(str::to_owned)).transpose()?;
-            if agent.as_deref().is_some_and(|a| !AGENTS.contains(&a)) { return Err(InvalidMessage); }
+            if agent.as_deref().is_some_and(|a| !valid_agent_id(a)) { return Err(InvalidMessage); }
             let args = o.get("args").map(|_| s("args").map(str::to_owned)).transpose()?;
             if args.as_ref().is_some_and(|a| !valid_args(a)) { return Err(InvalidMessage); }
             let cwd = o.get("cwd").map(|_| s("cwd").map(str::to_owned)).transpose()?;
@@ -164,6 +166,18 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
         t => match crate::extras::parse(t, &o) { Some(r) => Req::Extra(r?), None => return Err(InvalidMessage) },
     };
     Ok(Control::Request { request_id: rid.ok_or(InvalidMessage)?, req })
+}
+
+/// Pedido de `type` que este host não conhece, com envelope válido (`v` 1, `connection_id`, `request_id`):
+/// devolve o `request_id` para responder `NOT_FOUND` sem derrubar a conexão (cliente mais novo que o host).
+pub fn unknown_request(text: &str, connection_id: &str) -> Option<String> {
+    const CORE: [&str; 12] = ["error", "session_create", "session_list", "sys_stats", "layout_get", "layout_set", "dir_list", "session_attach", "session_detach", "session_close", "client_focus", "session_rename"];
+    if text.len() > MAX_MSG { return None; }
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else { return None };
+    if o.get("v").and_then(Value::as_u64) != Some(1) || o.get("connection_id").and_then(Value::as_str) != Some(connection_id) { return None; }
+    let ty = o.get("type").and_then(Value::as_str)?;
+    if CORE.contains(&ty) || crate::extras::parse(ty, &o).is_some() { return None; }
+    o.get("request_id").and_then(Value::as_str).filter(|r| uuid_v4_lower(r).is_some()).map(str::to_owned)
 }
 
 pub fn uuid_str(b: &[u8; 16]) -> String {
@@ -288,6 +302,19 @@ mod tests {
         assert_eq!(exp("versao_2"), "VERSION_UNSUPPORTED");
         assert!(v.iter().filter(|c| c["name"].as_str().unwrap().starts_with("N3")).all(|c| c["result"] == "INVALID_MESSAGE"));
         fixture("c3-frames.json", json!({"cases": v}));
+    }
+
+    #[test]
+    fn unknown_request_vira_not_found() {
+        let w = |v: Value| { let mut v = v; v["v"] = 1.into(); v["connection_id"] = CID.into(); v.to_string() };
+        let novo = w(json!({"type":"session_kill","request_id":RID,"session_id":SID}));
+        assert_eq!(parse_control(&novo, CID).err(), Some(InvalidMessage));
+        assert_eq!(unknown_request(&novo, CID).as_deref(), Some(RID));
+        // Tipo conhecido malformado, sem request_id, outra conexão ou extra conhecido: continua fatal.
+        assert_eq!(unknown_request(&w(json!({"type":"session_list","request_id":RID,"x":1})), CID), None);
+        assert_eq!(unknown_request(&w(json!({"type":"session_kill"})), CID), None);
+        assert_eq!(unknown_request(&novo, "outra"), None);
+        assert_eq!(unknown_request(&w(json!({"type":"history_query","request_id":RID,"api":1,"kind":"zsh"})), CID), None);
     }
 
     #[test]

@@ -123,11 +123,12 @@ fn render(vt: &vt100::Parser) -> Value {
             }
         }
         // Espaços finais sem fundo nem inverso não desenham nada.
-        if let Some(l) = runs.last_mut() && l.2.is_null() && l.3 & 28 == 0 { l.0.truncate(l.0.trim_end_matches(' ').len()); }
+        if !s.row_wrapped(r) && let Some(l) = runs.last_mut() && l.2.is_null() && l.3 & 28 == 0 { l.0.truncate(l.0.trim_end_matches(' ').len()); }
         if runs.last().is_some_and(|l| l.0.is_empty()) { runs.pop(); }
         Value::Array(runs.into_iter().map(|(t, f, b, fl)| json!([t, f, b, fl])).collect())
     }).collect();
-    json!({ "rows": lines, "app_cursor": s.application_cursor(), "alt": s.alternate_screen(), "off": s.scrollback() })
+    let wrapped: Vec<bool> = (0..rows.get()).map(|r| s.row_wrapped(r)).collect();
+    json!({ "rows": lines, "wrapped": wrapped, "app_cursor": s.application_cursor(), "alt": s.alternate_screen(), "off": s.scrollback() })
 }
 
 fn load(dir: &Path) -> Result<Vec<Remote>, String> {
@@ -546,6 +547,15 @@ mod tests {
         assert!(s["app_cursor"] == true);
         assert_eq!(color(vt100::Color::Idx(196)), "#ff0000");
         assert_eq!(color(vt100::Color::Idx(232)), "#080808");
+    }
+
+    #[test]
+    fn render_distingue_quebra_visual_e_preserva_espaco() {
+        let mut vt = parser(4, 6);
+        vt.process(b"abcde fgh\r\nA | B\r\nC | D");
+        let s = render(&vt);
+        assert_eq!(s["wrapped"], json!([true, false, false, false]));
+        assert_eq!(s["rows"][0][0][0], "abcde ");
     }
 
     #[test]

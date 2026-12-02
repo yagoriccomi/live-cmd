@@ -3,7 +3,7 @@
 **Status: APROVADA em 2026-11-08 (answers 012) — implementação só com liberação explícita; aceite de M2 exige testes em Android e iOS reais.**
 Decisões aplicadas: answers 006, 007 e 010 (desvios D1–D8 aprovados) e 012 (D9–D10 aprovados).
 
-Base: `PLANO-live-cmd.md` seção 7 (C3); `SPEC-C2-identidade.md`. Esta spec detalha C3 sem alterar o PLANO; o que muda está em "Desvios" (seção 10). Vocabulário: `CONTEXT.md`. Arquivos (`file-channel`, chunks, resume) ficam em C4; aqui só a convivência com o terminal.
+Base: `PLANO-live-cmd.md` seção 7 (C3); `SPEC-C2-identidade.md`. Esta spec detalha C3 sem alterar o PLANO; o que muda está em "Desvios" (seção 10). Vocabulário: `GLOSSARY.md`. Arquivos (`file-channel`, chunks, resume) ficam em C4; aqui só a convivência com o terminal.
 
 **Códigos de erro:** a fonte única é a seção 2.2 de `SPEC-C2-identidade.md`. Esta spec não cria códigos.
 

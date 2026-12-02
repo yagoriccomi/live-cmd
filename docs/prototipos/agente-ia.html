@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- ponytail: protótipo descartável, sem lógica real; dados fictícios. -->
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Agente de IA — modelos</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font:15px system-ui,sans-serif;color:#f3eeff;background:linear-gradient(160deg,#2a1255,#5b2bb0 60%,#3a1a78);display:flex;flex-direction:column;align-items:center;gap:16px;padding:40px}
+h1{margin:0}
+.bar button{margin:4px;padding:12px 20px;border:0;border-radius:12px;font:600 15px system-ui;cursor:pointer;background:#ffffff22;color:#fff}
+.bar button:hover{background:#ffffff40}
+dialog{border:1px solid #ffffff30;border-radius:18px;padding:24px;width:460px;color:#f3eeff;background:#2c1650f0;box-shadow:0 20px 60px #0008}
+dialog::backdrop{background:#0007;backdrop-filter:blur(3px)}
+dialog h2{margin:0 0 4px;font-size:20px}
+.sub{margin:0 0 18px;color:#cbb8f0;font-size:13px}
+label{display:block;margin:14px 0 6px;font-size:13px;font-weight:600;color:#d9c9ff}
+input,select{width:100%;padding:11px 12px;border:1px solid #ffffff30;border-radius:10px;background:#ffffff12;color:#fff;font:15px system-ui}
+select option{color:#000}
+.row{display:flex;gap:8px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.card{padding:14px 8px;border:2px solid #ffffff25;border-radius:14px;background:#ffffff10;text-align:center;cursor:pointer;font-weight:600}
+.card small{display:block;margin-top:4px;font-weight:400;color:#a9f0c8;font-size:11px;min-height:13px}
+.card.on{border-color:#c88cff;background:#c88cff30}
+.list{border:1px solid #ffffff25;border-radius:12px;overflow:hidden}
+.item{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;cursor:pointer}
+.item+.item{border-top:1px solid #ffffff15}
+.item span{color:#bfaee0;font-size:12px;font-family:monospace}
+.item.on,.item:hover{background:#ffffff1a}
+details{margin-top:14px}
+summary{cursor:pointer;color:#d9c9ff;font-size:13px}
+.chk{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:14px}
+.chk input{width:auto}
+.actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
+.actions button{padding:10px 20px;border-radius:12px;border:1px solid #ffffff40;background:transparent;color:#fff;font:600 14px system-ui;cursor:pointer}
+.actions .go{border:0;background:linear-gradient(90deg,#9b5cff,#ff4fb8)}
+.palette{padding:0;width:520px}
+.palette input{border:0;border-bottom:1px solid #ffffff25;border-radius:18px 18px 0 0;padding:18px;font-size:17px;background:transparent}
+.palette .item{padding:12px 18px}
+.hint{padding:10px 18px;color:#bfaee0;font-size:12px;border-top:1px solid #ffffff15}
+kbd{padding:1px 6px;border-radius:5px;background:#ffffff25;font-size:11px}
+</style></head><body>
+<h1>Agente de IA: três modelos</h1>
+<p>Abra cada modelo e compare. Os cliques funcionam, mas nada é iniciado de verdade.</p>
+<div class="bar">
+ <button onclick="a.showModal()">A — Cards + recentes</button>
+ <button onclick="b.showModal()">B — Formulário limpo</button>
+ <button onclick="c.showModal()">C — Paleta de busca</button>
+</div>
+
+<dialog id="a">
+ <h2>Novo agente</h2><p class="sub">Escolha o agente e a pasta. Padrão salvo neste PC.</p>
+ <div class="cards pick">
+  <div class="card on">✦ Claude<small>padrão</small></div>
+  <div class="card">◆ Codex<small></small></div>
+  <div class="card">◇ Gemini<small></small></div>
+ </div>
+ <label>Pasta</label>
+ <div class="list pick">
+  <div class="item on">radar-tributario <span>GIT\DUPLICATAS</span></div>
+  <div class="item">live-cmd <span>S:\Projetos</span></div>
+  <div class="item">merge-project <span>Desktop\GIT</span></div>
+  <div class="item">📁 Escolher outra…</div>
+ </div>
+ <details><summary>Avançado: --dangerously-skip-permissions</summary>
+  <label>Comandos extras</label><input value="--dangerously-skip-permissions">
+  <div class="chk"><input type="checkbox" checked>Salvar como padrão deste PC</div>
+ </details>
+ <div class="actions"><button onclick="a.close()">Cancelar</button><button class="go" onclick="a.close()">▶ Iniciar</button></div>
+</dialog>
+
+<dialog id="b">
+ <h2>Novo agente</h2><p class="sub">Mesmos campos de hoje, organizados.</p>
+ <label>Agente</label><select><option>Claude</option><option>Codex</option><option>Gemini</option></select>
+ <label>Pasta</label>
+ <div class="row"><input value="radar-tributario"><button class="card" style="padding:0 14px">📁</button></div>
+ <p class="sub" style="margin:6px 0 0">C:\Users\USER\Desktop\GIT\DUPLICATAS\radar-tributario</p>
+ <label>Comandos extras</label><input value="--dangerously-skip-permissions">
+ <div class="chk"><input type="checkbox" checked>Salvar como padrão deste PC</div>
+ <div class="actions"><button onclick="b.close()">Cancelar</button><button class="go" onclick="b.close()">▶ Iniciar</button></div>
+</dialog>
+
+<dialog id="c" class="palette">
+ <input value="claude rad" autofocus>
+ <div class="pick">
+  <div class="item on">✦ Claude · radar-tributario <span>GIT\DUPLICATAS</span></div>
+  <div class="item">✦ Claude · radar-tributario-old <span>GIT</span></div>
+  <div class="item">◆ Codex · radar-tributario <span>GIT\DUPLICATAS</span></div>
+ </div>
+ <div class="hint"><kbd>Enter</kbd> iniciar · <kbd>Tab</kbd> comandos extras · <kbd>Esc</kbd> sair</div>
+</dialog>
+
+<script>
+document.querySelectorAll('.pick').forEach(g=>g.addEventListener('click',e=>{
+ const t=e.target.closest('.card,.item');if(!t)return;
+ g.querySelectorAll('.on').forEach(x=>x.classList.remove('on'));t.classList.add('on');
+}));
+c.addEventListener('keydown',e=>{if(e.key==='Enter')c.close()});
+</script>
+</body></html>

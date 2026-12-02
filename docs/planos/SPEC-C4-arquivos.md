@@ -3,7 +3,7 @@
 **Status: APROVADA em 2026-11-08 (answers 012) — implementação só com liberação explícita; aceite de M2 exige testes em Android e iOS reais.**
 Decisões aplicadas: answers 008, 009 e 011 (desvios D1–D16 aprovados).
 
-Base: `PLANO-live-cmd.md` seção 7 (C4); `SPEC-C2-identidade.md`; `SPEC-C3-controle.md`; tickets 003, 006, 007, 008 e 009; answers 001, 002 e 003. Esta spec detalha C4 sem alterar o PLANO; o que muda está em "Desvios" (seção 12). Vocabulário: `CONTEXT.md`.
+Base: `PLANO-live-cmd.md` seção 7 (C4); `SPEC-C2-identidade.md`; `SPEC-C3-controle.md`; tickets 003, 006, 007, 008 e 009; answers 001, 002 e 003. Esta spec detalha C4 sem alterar o PLANO; o que muda está em "Desvios" (seção 12). Vocabulário: `GLOSSARY.md`.
 
 Decisões de produto já tomadas e usadas aqui:
 - Upload e download de arquivos entram no MVP (answers 001).

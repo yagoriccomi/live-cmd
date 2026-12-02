@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Ícone do app — opção 2 refinada</title>
+<style>
+body{margin:0;padding:24px;background:#12072e;color:#e9e4ff;font:14px system-ui,sans-serif}
+.grid{display:flex;flex-wrap:wrap;gap:24px}
+.card{background:rgb(255 255 255 / .05);border-radius:12px;padding:16px;width:260px;text-align:center}
+.sizes{display:flex;justify-content:center;align-items:end;gap:14px;margin:10px 0}
+p{color:#d6c8ff;font-size:13px}
+.bar{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;margin-top:10px;border-radius:8px;background:linear-gradient(90deg,#1e0b47,#3a1478);font-size:12px;text-align:left}
+.bar span{flex:1}.bar i{font-style:normal;opacity:.7;margin-left:12px}
+</style></head><body>
+<h1 style="font-size:20px">Ícone 2 — fundo Aurora, sem bolinhas</h1>
+<div class="grid" id="g"></div>
+<svg width="0" height="0"><defs>
+<radialGradient id="bgA" cx=".25" cy=".15" r="1"><stop offset="0" stop-color="#5b2bc0"/><stop offset=".6" stop-color="#2a0f63"/><stop offset="1" stop-color="#12072e"/></radialGradient>
+<linearGradient id="bgB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b1490"/><stop offset=".55" stop-color="#1e0b47"/><stop offset="1" stop-color="#4a0d52"/></linearGradient>
+<linearGradient id="gl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4b5fd"/><stop offset="1" stop-color="#ff4fd8"/></linearGradient>
+<linearGradient id="gl2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#ff4fd8"/></linearGradient>
+<linearGradient id="am" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4c1d95"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<linearGradient id="rgb" gradientUnits="userSpaceOnUse" x1="8" y1="17" x2="56" y2="48"><stop offset="0" stop-color="#ff2a2a"/><stop offset=".17" stop-color="#ff9500"/><stop offset=".33" stop-color="#ffee00"/><stop offset=".5" stop-color="#22e04a"/><stop offset=".67" stop-color="#00d5ff"/><stop offset=".83" stop-color="#3a5bff"/><stop offset="1" stop-color="#c03aff"/></linearGradient>
+<linearGradient id="rgbv" gradientUnits="userSpaceOnUse" x1="0" y1="13" x2="0" y2="51"><stop offset="0" stop-color="#ff2a2a"/><stop offset=".17" stop-color="#ff9500"/><stop offset=".33" stop-color="#ffee00"/><stop offset=".5" stop-color="#22e04a"/><stop offset=".67" stop-color="#00d5ff"/><stop offset=".83" stop-color="#3a5bff"/><stop offset="1" stop-color="#c03aff"/></linearGradient>
+<linearGradient id="rgbh" gradientUnits="userSpaceOnUse" x1="31" y1="0" x2="54" y2="0"><stop offset="0" stop-color="#ff2a2a"/><stop offset=".17" stop-color="#ff9500"/><stop offset=".33" stop-color="#ffee00"/><stop offset=".5" stop-color="#22e04a"/><stop offset=".67" stop-color="#00d5ff"/><stop offset=".83" stop-color="#3a5bff"/><stop offset="1" stop-color="#c03aff"/></linearGradient>
+</defs></svg>
+<script>
+const I = {
+"2a — Brilho no canto":["Roxo Aurora com brilho no canto. Prompt grande, ocupa o centro.",
+ `<rect width="64" height="64" rx="15" fill="url(#bgA)"/><rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#gl)" stroke-width="2.5"/><path d="M13 19l15 13-15 13" fill="none" stroke="url(#gl)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="40" width="21" height="6" rx="3" fill="url(#gl)"/>`],
+"2b — Roxo para magenta":["Fundo no degradê do tema (roxo ao magenta). Prompt branco, mais contraste.",
+ `<rect width="64" height="64" rx="15" fill="url(#bgB)"/><rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="url(#gl2)" stroke-width="2.5"/><path d="M13 19l15 13-15 13" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="40" width="21" height="6" rx="3" fill="url(#gl2)"/>`],
+"2c — Sem borda":["Fundo Aurora sem borda; prompt maior ainda, lê bem em 16 px.",
+ `<rect width="64" height="64" rx="15" fill="url(#bgA)"/><path d="M11 17l17 15-17 15" fill="none" stroke="url(#gl)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="url(#gl)"/>`],
+"2d — 2c no Ametista":["Fundo no degradê do tema Ametista (#4c1d95 → #8b5cf6), prompt branco grande.",
+ `<rect width="64" height="64" rx="15" fill="url(#am)"/><path d="M11 17l17 15-17 15" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="#fff"/>`],
+"2e — 2d com prompt RGB":["Fundo Ametista; >_ com o espectro visível em sequência (vermelho → violeta), estilo RGB de PC.",
+ `<rect width="64" height="64" rx="15" fill="url(#am)"/><path d="M11 17l17 15-17 15" fill="none" stroke="url(#rgb)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="url(#rgb)"/>`],
+"2f — espectro vertical":["Fundo Ametista; > com o espectro de cima para baixo, _ branco.",
+ `<rect width="64" height="64" rx="15" fill="url(#am)"/><path d="M11 17l17 15-17 15" fill="none" stroke="url(#rgbv)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="#fff"/>`],
+"2g — 2f com contorno branco":["Igual ao 2f, com contorno branco fino no >.",
+ `<rect width="64" height="64" rx="15" fill="url(#am)"/><path d="M11 17l17 15-17 15" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 17l17 15-17 15" fill="none" stroke="url(#rgbv)" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="#fff"/>`],
+"2h — contorno externo fino":["2f com contorno branco fino por fora do >; traço colorido mantém a espessura.",
+ `<rect width="64" height="64" rx="15" fill="url(#am)"/><path d="M11 17l17 15-17 15" fill="none" stroke="#fff" stroke-width="8.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 17l17 15-17 15" fill="none" stroke="url(#rgbv)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="#fff"/>`],
+"2i — 2h com _ colorido":["Como o 2h, e o _ também com contorno branco externo e espectro no meio.",
+ `<rect width="64" height="64" rx="15" fill="url(#am)"/><path d="M11 17l17 15-17 15" fill="none" stroke="#fff" stroke-width="8.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 17l17 15-17 15" fill="none" stroke="url(#rgbv)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><rect x="30.3" y="40.3" width="24.4" height="8.4" rx="4.2" fill="#fff"/><rect x="31" y="41" width="23" height="7" rx="3.5" fill="url(#rgbh)"/>`],
+};
+const svg=(b,s)=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64">${b}</svg>`;
+document.getElementById("g").innerHTML=Object.entries(I).map(([t,[d,b]])=>
+`<div class="card"><b>${t}</b><div class="sizes">${svg(b,128)}${svg(b,48)}${svg(b,24)}${svg(b,16)}</div><p>${d}</p>
+<div class="bar">${svg(b,18)}<span>live-cmd</span><i>—</i><i>▢</i><i>✕</i></div></div>`).join("");
+</script></body></html>

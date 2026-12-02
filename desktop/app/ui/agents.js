@@ -96,20 +96,136 @@
   }
 
   const pickIcon = (agent) => pickAgentIcon(conn, agent, load);
-  // Configurações > Agentes (025): um por agente conhecido, ícone + "Trocar imagem" (vale para este PC).
-  const cfg = $("cfg-agents-list");
-  const paintCfg = () => cfg?.replaceChildren(...Object.entries(AGENT_NAME).map(([a, n]) => {
-    const li = el("li"), b = el("button", null, "Trocar imagem");
-    b.type = "button"; b.setAttribute("aria-label", `Trocar imagem de ${n}`);
-    b.onclick = () => pickAgentIcon(LOCAL, a, paintCfg);
-    const rm = el("button", null, "Remover");
-    rm.type = "button"; rm.setAttribute("aria-label", `Remover imagem de ${n}`);
-    rm.onclick = () => setAgentIcon(LOCAL, a, null, paintCfg);
-    const name = el("span", "inline"); name.append(agentIcon(LOCAL, a), el("span", null, n));
-    li.append(name, b, rm);
-    return li;
-  }));
-  setTimeout(paintCfg); // AGENT_NAME é declarado mais abaixo no arquivo
+  // Configurações > Agentes: mesmo layout de tabela de Shells + painel expansível por agente (ícone e comandos extras).
+  const syncAgentNames = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const a of list) if (a?.id && a?.label) AGENT_NAME[a.id] = a.label;
+  };
+  window.syncAgentNames = syncAgentNames;
+
+  function optRow(o = { value: "", label: "" }, onCount) {
+    const tr = el("tr");
+    const td = (x) => { const c = el("td"); c.append(x); return c; };
+    const v = el("input"); v.type = "text"; v.className = "mono opt-val"; v.spellcheck = false; v.placeholder = "--model opus"; v.value = o.value || ""; v.setAttribute("aria-label", "Comando extra");
+    const l = el("input"); l.type = "text"; l.maxLength = 120; l.className = "opt-lbl"; l.placeholder = "Descrição"; l.value = o.label || ""; l.setAttribute("aria-label", "Descrição do comando");
+    const rm = el("button", null, "Remover"); rm.type = "button"; rm.setAttribute("aria-label", "Remover comando " + (o.value || "novo"));
+    rm.onclick = () => { const next = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); onCount(); next?.querySelector("input")?.focus(); };
+    tr.append(td(v), td(l), td(rm));
+    return tr;
+  }
+
+  function agRows(a = { id: "", label: "", command: "", options: [] }) {
+    const tr = el("tr", "ag-item");
+    tr.dataset.id = a.id || "";
+    const det = el("tr", "ag-opts-row"); det.hidden = true;
+    const td = (x) => { const c = el("td"); c.append(x); return c; };
+
+    const icoSlot = el("span", "inline");
+    const paintIco = () => icoSlot.replaceChildren(a.id ? agentIcon(LOCAL, a.id) : el("span", "agent-ico", (a.label || "?")[0].toUpperCase()));
+    paintIco();
+    const n = el("input"); n.type = "text"; n.maxLength = 40; n.value = a.label || ""; n.setAttribute("aria-label", "Nome do agente"); n.className = "p-label";
+    const nameWrap = el("div", "ag-name-cell"); nameWrap.append(icoSlot, n);
+
+    const c = el("input"); c.type = "text"; c.value = a.command || ""; c.setAttribute("aria-label", "Comando do agente"); c.className = "mono p-cmd"; c.spellcheck = false;
+
+    const optsBody = el("tbody");
+    const tog = el("button", null, ""); tog.type = "button"; tog.setAttribute("aria-expanded", "false");
+    const updCount = () => { tog.textContent = `Comandos (${optsBody.rows.length})`; };
+    const rm = el("button", null, "Remover"); rm.type = "button"; rm.setAttribute("aria-label", "Remover agente " + (a.label || "novo"));
+    rm.onclick = () => { const next = det.nextElementSibling || tr.previousElementSibling?.previousElementSibling; tr.remove(); det.remove(); (next?.querySelector("input") || $("ag-prof-add")).focus(); };
+    const acts = el("div", "ag-acts"); acts.append(tog, rm);
+    tr.append(td(nameWrap), td(c), td(acts));
+
+    // Sub-linha: ícone + tabela de comandos extras sugeridos deste agente.
+    const box = el("td"); box.colSpan = 3;
+    const head = el("div", "ag-opts-head");
+    const icoBox = el("span", "inline");
+    const refreshIcons = () => { paintIco(); headIco.replaceChildren(a.id ? agentIcon(LOCAL, a.id) : el("span", "agent-ico", (n.value.trim() || "?")[0].toUpperCase())); };
+    const headIco = el("span", "inline");
+    if (a.id) {
+      const bImg = el("button", null, "Trocar imagem"); bImg.type = "button"; bImg.setAttribute("aria-label", `Trocar imagem de ${a.label}`);
+      bImg.onclick = () => pickAgentIcon(LOCAL, a.id, refreshIcons);
+      const bRmImg = el("button", null, "Remover imagem"); bRmImg.type = "button"; bRmImg.setAttribute("aria-label", `Remover imagem de ${a.label}`);
+      bRmImg.onclick = () => setAgentIcon(LOCAL, a.id, null, refreshIcons);
+      icoBox.append(el("span", "muted small", "Ícone:"), headIco, bImg, bRmImg);
+    } else {
+      icoBox.append(el("span", "muted small", "Salve o agente para personalizar o ícone."));
+    }
+    refreshIcons();
+    const addOpt = el("button", null, "+ Adicionar comando"); addOpt.type = "button";
+    addOpt.onclick = () => { const r = optRow({ value: "", label: "" }, updCount); optsBody.append(r); updCount(); r.querySelector("input").focus(); };
+    head.append(icoBox, addOpt);
+
+    const ot = el("table", "ag-opts-table");
+    const thead = el("thead"), htr = el("tr");
+    for (const h of ["Comando extra", "Descrição", ""]) { const th = el("th", null, h); th.scope = "col"; htr.append(th); }
+    thead.append(htr);
+    for (const o of a.options || []) optsBody.append(optRow(o, updCount));
+    ot.append(thead, optsBody);
+    box.append(head, ot);
+    det.append(box);
+    updCount();
+    tog.onclick = () => { det.hidden = !det.hidden; tog.setAttribute("aria-expanded", String(!det.hidden)); };
+    return [tr, det];
+  }
+
+  function renderAgTable(list) {
+    const body = $("ag-prof-body");
+    if (!body) return;
+    body.replaceChildren(...list.flatMap(agRows));
+    $("ag-prof-table").hidden = false;
+  }
+
+  async function loadAgCfg() {
+    const ed = await invoke("get_agent_profiles").catch(() => ({ agents: null, defaults: [], error_line: null }));
+    $("ag-prof-err").hidden = ed.error_line == null;
+    if (ed.error_line != null) $("ag-prof-err").firstElementChild.textContent = `O arquivo agent-profiles.json tem um erro na linha ${ed.error_line}. Os agentes padrão estão em uso.`;
+    $("ag-prof-default").hidden = !!ed.agents;
+    const list = ed.agents || ed.defaults || [];
+    syncAgentNames(list);
+    window.setLocalAgents?.(list);
+    renderAgTable(list);
+    $("ag-prof-msg").textContent = "";
+  }
+  if ($("ag-prof-add")) {
+    $("ag-prof-add").onclick = () => {
+      const [tr, det] = agRows();
+      $("ag-prof-body").append(tr, det);
+      tr.querySelector("input").focus();
+    };
+  }
+  if ($("ag-prof-save")) {
+    $("ag-prof-save").onclick = async () => {
+      const badCtl = /[\u0000-\u001f\u007f-\u009f]/;
+      const okCmd = /^[A-Za-z0-9 ._=/:\-,\\"']+$/;
+      const okArg = /^[A-Za-z0-9 ._=/:\-,]+$/;
+      const items = [...$("ag-prof-body").querySelectorAll("tr.ag-item")];
+      const agents = items.map((tr) => {
+        const det = tr.nextElementSibling;
+        const options = [...det.querySelectorAll("tbody tr")].map((r) => ({
+          value: r.querySelector(".opt-val").value.trim(),
+          label: r.querySelector(".opt-lbl").value.trim(),
+        })).filter((o) => o.value || o.label);
+        return { id: tr.dataset.id, label: tr.querySelector(".p-label").value.trim(), command: tr.querySelector(".p-cmd").value.trim(), options };
+      });
+      const badOpt = (o) => !o.value || o.value.length > 512 || !okArg.test(o.value) || [...o.label].length > 120 || badCtl.test(o.label);
+      const wrong = agents.findIndex((a) => !a.label || [...a.label].length > 40 || badCtl.test(a.label) || !a.command || a.command.length > 256 || !okCmd.test(a.command) || a.options.some(badOpt));
+      $("ag-prof-e").hidden = wrong < 0;
+      $("ag-prof-msg").textContent = "";
+      if (wrong >= 0) { items[wrong]?.querySelector("input")?.focus(); return; }
+      try {
+        const saved = await invoke("save_agent_profiles", { agents });
+        syncAgentNames(saved);
+        window.setLocalAgents?.(saved);
+        renderAgTable(saved);
+        $("ag-prof-default").hidden = true; $("ag-prof-err").hidden = true;
+        $("ag-prof-msg").textContent = "Agentes salvos. Menu \"+ Nova sessão\" atualizado.";
+        window.refresh?.(LOCAL);
+      } catch { $("ag-prof-e").hidden = false; }
+    };
+  }
+  window.loadAgentSettings = loadAgCfg;
+  setTimeout(loadAgCfg); // AGENT_NAME é declarado mais abaixo no arquivo
 
   // PNG, JPEG ou WebP até 5 MB, reduzido a 128 px em WebP (cabe nos 48 KB do host); fora disso avisa e não muda nada.
   function pickAgentIcon(conn, agent, done) {
@@ -232,15 +348,16 @@
 
 // Formulário "Novo agente" (modelo B, #17). Padrão (agente + comandos extras) mora no host da conexão (#15);
 // a pasta vem das recentes (sessões de agente registradas para essa conexão).
-// Sugestões vêm do host (#18-#20); AI_SUG só cobre host antigo sem `agent_args`.
+// Sugestões vêm do host (#18-#20); AI_SUG cobre host antigo sem `agent_args`.
+const CODEX_FULL_ACCESS = { value: "--sandbox danger-full-access", label: "Desativa a sandbox: acesso total ao sistema com as permissões do usuário" };
 const AI_SUG = {
   claude: ["--model opus", "--model sonnet", "--continue", "--permission-mode plan", "--permission-mode acceptEdits", "--dangerously-skip-permissions", "--verbose"],
   openclaude: ["--model opus", "--model sonnet", "--continue", "--permission-mode plan", "--permission-mode acceptEdits", "--dangerously-skip-permissions", "--verbose"],
-  codex: ["--model gpt-5", "--full-auto", "--search", "--sandbox read-only", "--sandbox workspace-write", "--ask-for-approval on-request"],
+  codex: ["--model gpt-5", "--full-auto", "--search", "--sandbox read-only", "--sandbox workspace-write", CODEX_FULL_ACCESS.value, "--ask-for-approval on-request"],
 };
 // Caixa com sugestões (020): lista abaixo enquanto se digita, resto da 1ª sugestão em opacidade baixa dentro da caixa,
 // Tab completa (+ `tail` para seguir), seta para baixo entra na lista, Enter escolhe, Esc fecha. `get(v)` → lista.
-function combo(input, ac, get, tail = "") {
+function combo(input, ac, get, tail = "", describe = () => "") {
   let seq = 0, sel = -1, items = [];
   // newAi roda a cada abertura do diálogo: reaproveita a sugestão em sombra já criada.
   let ghost = input.nextElementSibling;
@@ -248,7 +365,8 @@ function combo(input, ac, get, tail = "") {
   input.parentElement.style.position ||= "relative";
   const paint = () => {
     ac.replaceChildren(...items.map((v, i) => {
-      const o = el("div", "ac-item" + (i === sel ? " on" : ""), v); o.id = ac.id + "-" + i;
+      const label = describe(v);
+      const o = el("div", "ac-item" + (i === sel ? " on" : ""), label ? `${v} — ${label}` : v); o.id = ac.id + "-" + i;
       o.setAttribute("role", "option"); o.setAttribute("aria-selected", i === sel);
       o.onmousedown = (e) => { e.preventDefault(); take(v); }; return o;
     }));
@@ -280,27 +398,39 @@ function combo(input, ac, get, tail = "") {
   return { close, refresh };
 }
 const AGENT_NAME = { claude: "Claude Code", openclaude: "OpenClaude", codex: "Codex", antigravity: "Antigravity" };
+async function hasAntigravity(conn) {
+  // Hosts antigos devolvem array; só a resposta nova confirma `agy` no PATH.
+  return (await invoke("agent_args", { conn, agent: "antigravity" }).catch(() => null))?.installed === true;
+}
+async function agentsForConn(conn) {
+  if (Array.isArray(conns[conn]?.agents)) return conns[conn].agents;
+  const antigravity = await hasAntigravity(conn);
+  return Object.entries(AGENT_NAME)
+    .filter(([id]) => id !== "antigravity" || antigravity)
+    .map(([id, label]) => ({ id, label, command: id === "antigravity" ? "agy" : id, options: [] }));
+}
+window.agentsForConn = agentsForConn;
 async function newAi(conn, dir, agent0) {
   localStorage.removeItem("ai-default"); // resto de versão antiga; o padrão agora é do host
-  const [d, list] = await Promise.all([
+  const [d, list, agentsList] = await Promise.all([
     invoke("agent_default_get", { conn }).catch(() => null),
     invoke("agent_list", { conn }).catch(() => null),
+    agentsForConn(conn),
   ]);
   const recent = [...new Set((list?.groups || []).map((g) => g.path).filter(Boolean))];
-  const opt = (v, l) => { const o = el("option"); o.value = v; if (l) o.label = v + " — " + l; return o; };
   const cwdIn = $("ai-cwd"), dirs = $("ai-dirs"), pick = $("ai-pick");
-  // Antigravity só aparece se o host achar `agy` no PATH (host antigo devolve array: fica oculto).
-  $("ai-agent").querySelector('option[value="antigravity"]').hidden = !(await invoke("agent_args", { conn, agent: "antigravity" }).catch(() => null))?.installed;
-  $("ai-agent").value = agent0 || d?.agent || "claude";
-  if ($("ai-agent").selectedOptions[0]?.hidden) $("ai-agent").value = "claude";
-  if (!$("ai-agent").value) $("ai-agent").value = "claude";
+  const sel = $("ai-agent");
+  sel.replaceChildren(...agentsList.map((a) => { const o = el("option", null, a.label); o.value = a.id; return o; }));
+  const firstId = agentsList[0]?.id || "claude";
+  sel.value = agent0 || d?.agent || firstId;
+  if (!sel.value) sel.value = firstId;
   cwdIn.value = dir || recent[0] || ""; $("ai-args").value = d?.args || ""; $("ai-def").checked = false;
-  // Comandos extras já usados com o agente no host + opções conhecidas; texto livre continua valendo.
+  // Comandos extras já usados com o agente no host + opções configuradas (ou conhecidas); texto livre continua valendo.
   const sug = async () => {
-    const a = $("ai-agent").value, l = await invoke("agent_args", { conn, agent: a }).catch(() => null);
-    if (a !== $("ai-agent").value) return;
-    const o = Array.isArray(l?.options) ? l.options : (Array.isArray(l) ? l : AI_SUG[a] || []).map((value) => ({ value }));
-    argSug = o.map((x) => x.value);
+    const a = sel.value, l = await invoke("agent_args", { conn, agent: a }).catch(() => null);
+    if (a !== sel.value) return;
+    const cfgOpts = agentsList.find((x) => x.id === a)?.options || [];
+    argSug = Array.isArray(l?.options) ? l.options : (cfgOpts.length ? cfgOpts : (Array.isArray(l) ? l : AI_SUG[a] || []).map((value) => ({ value })));
   };
   let argSug = [];
   // Trocar de agente não herda os comandos extras do anterior (flags não valem entre CLIs).
@@ -343,11 +473,15 @@ async function newAi(conn, dir, agent0) {
     return [...rec, ...arr(sib).filter((d) => d.toLowerCase().startsWith(pre) && d.toLowerCase() !== pre).map((d) => par + d),
       ...arr(kids).map((d) => base + "\\" + d)];
   }, "\\");
-  // Comandos extras: mesmo componente; completa só a última palavra, sem repetir opção já escrita.
+  // Comandos extras: completa a opção e seu valor, sem repetir opção já escrita.
   combo($("ai-args"), $("ai-ac2"), (v) => {
-    const cut = v.lastIndexOf(" ") + 1, head = v.slice(0, cut), tok = v.slice(cut).toLowerCase();
-    return argSug.filter((o) => o.toLowerCase().startsWith(tok) && o.toLowerCase() !== tok && !v.includes(o)).map((o) => head + o);
-  }, " ");
+    const part = v.match(/(?:^| )(--\S+ [^\s-][^\s]*|\S*)$/)[1];
+    const head = v.slice(0, v.length - part.length), tok = part.toLowerCase();
+    return argSug.filter(({ value }) => value.toLowerCase().startsWith(tok) && value.toLowerCase() !== tok && !v.includes(value)).map(({ value }) => head + value);
+  }, " ", (suggestion) => {
+    const option = argSug.find(({ value }) => suggestion === value || suggestion.endsWith(" " + value));
+    return $("ai-agent").value === "codex" && option?.value === CODEX_FULL_ACCESS.value ? CODEX_FULL_ACCESS.label : option?.label || "";
+  });
   cwdIn.onchange = () => { path(); if (!brw.hidden) browse(cwdIn.value.trim()); };
   show(false); cwdAc.close(); path();
   $("ai-scrim").hidden = false; cwdIn.focus();
@@ -362,11 +496,11 @@ async function newAi(conn, dir, agent0) {
   const p = conns[conn].profiles[0];
   if (!p) return banner(msg("NOT_FOUND"), "err");
   // Grupo = nome da pasta raiz.
-  const label = `${(cwd || "").split(/[\\/]/).filter(Boolean).pop() || "~"} · ${agent}`.slice(0, 64);
+  const label = ((cwd || "").split(/[\\/]/).filter(Boolean).pop() || "~").slice(0, 64);
   const { cols, rows } = size();
   try {
     const sid = await invoke("term_create", { conn, profileId: p.profile_id, label, cols, rows, cwd, agent, args });
-    await openSession(conn, { session_id: sid, label, state: "running" });
+    await openSession(conn, { session_id: sid, label, agent, state: "running" });
     refresh(conn);
   } catch (e) { banner(msg(e), "err"); }
 }

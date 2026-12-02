@@ -198,6 +198,22 @@ fn save_profiles(app: State<App>, profiles: Vec<settings::Profile>) -> Result<Ve
     Ok(saved)
 }
 
+/// Editor de agentes: lista atual (ou `null` sem arquivo), padrão e linha de erro se JSON inválido.
+#[tauri::command]
+fn get_agent_profiles(app: State<App>) -> Value {
+    let (agents, error_line) = match settings::agent_profiles_raw(&app.data_dir) {
+        Ok(list) => (list, None),
+        Err(line) => (None, Some(line)),
+    };
+    json!({ "agents": agents, "defaults": settings::default_agents(), "error_line": error_line })
+}
+
+/// Grava `agent-profiles.json`; o host relê sob demanda (sem precisar reiniciar o daemon).
+#[tauri::command]
+fn save_agent_profiles(app: State<App>, agents: Vec<settings::AgentProfile>) -> Result<Vec<settings::AgentProfile>, String> {
+    settings::save_agent_profiles(&app.data_dir, agents)
+}
+
 /// Linhas de histórico por aba (100–100000); vale para abas novas.
 #[tauri::command]
 fn set_scrollback(app: State<App>, lines: usize) -> Result<(), String> {
@@ -478,7 +494,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![tray_action, status, qr, pair, cancel_pair, copy_link, devices, revoke, get_settings, set_autostart, set_server, open_data_dir, get_profiles, save_profiles, set_scrollback, get_turn, set_turn, check_update, install_update,
+        .invoke_handler(tauri::generate_handler![tray_action, status, qr, pair, cancel_pair, copy_link, devices, revoke, get_settings, set_autostart, set_server, open_data_dir, get_profiles, save_profiles, get_agent_profiles, save_agent_profiles, set_scrollback, get_turn, set_turn, check_update, install_update,
             term::term_list, term::term_create, term::term_attach, term::term_detach, term::term_close, term::term_input, term::term_paste,
             term::term_resize, term::term_scroll, term::clip_copy, term::term_connections, term::remote_add, term::remote_connect,
             term::remote_disconnect, term::remote_remove,

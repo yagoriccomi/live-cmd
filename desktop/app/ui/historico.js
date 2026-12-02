@@ -8,7 +8,7 @@
   // Rótulo e PC da aba, gravados junto de cada comando.
   window.histMeta = (conn, s) => {
     const pc = conn === LOCAL ? "Este PC" : conns[conn]?.name || "Outro PC";
-    invoke("hist_meta", { conn, sessionId: s.session_id, label: s.label || "Terminal", pc }).catch(() => {});
+    invoke("hist_meta", { conn, sessionId: s.session_id, label: s.label || "Terminal", pc, agent: s.agent || null }).catch(() => {});
   };
 
   const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;

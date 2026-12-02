@@ -10,7 +10,7 @@ Spec aprovada da separação entre **processo de terminais** (daemon que mantém
 
 ## Notas
 
-- **Domínio:** glossário em `CONTEXT.md`; arquitetura atual em `006-spec-arquitetura-host-rust.md`.
+- **Domínio:** glossário em `GLOSSARY.md`; arquitetura atual em `006-spec-arquitetura-host-rust.md`.
 - **Estado atual:** `desktop/app/src/main.rs` chama `Service::start` (crate `live-cmd-echo`, `desktop/src/lib.rs`) dentro do processo Tauri; o updater (`tauri_plugin_updater`, NSIS) fecha o processo e leva junto o ConPTY e os filhos. A retomada hoje recria abas com pasta e saída salvas (`sessions.json`), mas os programas morrem.
 - **Skills:** `sabatina-mp` e `modelagem-de-dominio-mp` nos tickets de sabatina; `pesquisar-mp` nos de pesquisa.
 - Planejamento apenas; nada de implementação dentro do mapa.

@@ -17,4 +17,17 @@ export default async (h) => {
   h.eq(await h.js(`return /^--model \\S+ $/.test(document.getElementById("ai-args").value)`), true, "args completou: " + await h.js(`return document.getElementById("ai-args").value`));
   await h.js(`document.getElementById("ai-cancel").click()`);
   await h.until(`return document.getElementById("ai-scrim").hidden`, 3000);
+
+  await h.js(`newAi(LOCAL, undefined, "codex")`);
+  await h.until(`return !$('ai-scrim').hidden && $('ai-agent').value === "codex"`);
+  const aviso = await h.until(`
+    const input = $('ai-args');
+    if (input.value !== "--sandbox d") { input.focus(); input.value = "--sandbox d"; }
+    input.dispatchEvent(new Event("input"));
+    return [...$('ai-ac2').children].find(o => o.textContent.includes("danger-full-access"))?.textContent;
+  `);
+  h.eq(aviso, "--sandbox danger-full-access — Desativa a sandbox: acesso total ao sistema com as permissões do usuário", "Codex exibe aviso de acesso total");
+  await h.key("\uE004");
+  h.eq(await h.js(`return $('ai-args').value`), "--sandbox danger-full-access ", "Tab insere só o argumento");
+  await h.js(`$('ai-cancel').click()`);
 };

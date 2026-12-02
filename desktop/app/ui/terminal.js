@@ -57,11 +57,12 @@ function draw(key, s = $("screen")) {
   const keep = [...s.children].filter((n) => n.id === "measure"), lines = [];
   if (!scr) return s.replaceChildren(...keep);
   if (s === pane()) appCursor = scr.app_cursor;
-  for (const row of scr.rows) {
+  for (const [i, row] of scr.rows.entries()) {
     const line = el("div");
+    if (scr.wrapped?.[i]) line.dataset.wrapped = "1";
     for (const [text, fg, bg, fl] of row) {
       const sp = el("span", null, text);
-      let [f, b] = fl & 8 ? [bg || "var(--term-bg)", fg || "var(--term-fg)"] : [fg, bg];
+      let [f, b] = fl & 8 ? [bg || "var(--term-inverse-ink)", fg || "var(--term-fg)"] : [fg, bg];
       if (f) sp.style.color = f;
       if (b) sp.style.background = b;
       if (fl & 1) sp.classList.add("b");
@@ -110,11 +111,17 @@ function updateBanner() {
 
 // ---------- Abas ----------
 let tabsLater = false;
-// Ordem das abas e aba ativa sobrevivem a fechar/atualizar o app; não grava durante a reabertura inicial.
-let restoring = false;
+// Ordem, foco e divisão sobrevivem a fechar/atualizar o app.
+let restoring = true;
+let pendingTabs = [], resumeKey = null, resumePane = 0;
 function saveTabs() {
   if (restoring) return;
-  try { localStorage.setItem("tabs-state", JSON.stringify({ order: tabs.map((t) => t.key), active, splits: Object.fromEntries(tabs.filter((t) => t.split).map((t) => [t.key, t.split.key])) })); } catch {}
+  const record = ({ key, label }) => ({ key, label });
+  const saved = tabs.map((t) => ({
+    ...record(t), ...(t.split && { split: record(t.split), layout: t.layout, max: t.max }),
+  }));
+  for (const { index, tab } of pendingTabs) saved.splice(index, 0, tab);
+  try { localStorage.setItem("tabs-state", JSON.stringify({ active: resumeKey ?? active, focusPane: resumeKey ? resumePane : focusPane, tabs: saved })); } catch {}
 }
 function renderTabs() {
   saveTabs();
@@ -235,8 +242,7 @@ function renameSession(conn, sid, span, label) {
   if (!span) return;
   editInline(span, cur, async (v) => {
     await invoke("term_rename", { conn, sessionId: sid, label: v });
-    layoutOf(conn).named[sid] = true; saveSideOrder(conn); // nome manual não segue mais o `cd`
-    for (const t of allRecs()) if (t.conn === conn && t.sid === sid) { t.label = v; t.title = titleOf(conn, { label: v }); window.histMeta?.(conn, { session_id: sid, label: v }); }
+    for (const t of allRecs()) if (t.conn === conn && t.sid === sid) { t.label = v; t.title = titleOf(conn, { label: v }); window.histMeta?.(conn, { session_id: sid, label: v, agent: t.agent }); }
     await refresh(conn);
     renderTabs();
   });
@@ -264,12 +270,15 @@ function target() {
   return t && focusPane === 1 && t.split ? t.split : t;
 }
 
-// Divisor: proporção e orientação ficam por aparelho (localStorage).
-const layout = { stack: false, pct: 50, ...(() => { try { const v = JSON.parse(localStorage.getItem("split-layout") || "{}"); return { stack: !!v.stack, pct: Math.max(10, Math.min(90, +v.pct || 50)) }; } catch { return {}; } })() };
-const saveLayout = () => { try { localStorage.setItem("split-layout", JSON.stringify(layout)); } catch {} };
+// Divisor: usa a preferência antiga como padrão para novas divisões.
+const defaultLayout = { stack: false, pct: 50, ...(() => { try { const v = JSON.parse(localStorage.getItem("split-layout") || "{}"); return { stack: !!v.stack, pct: Math.max(10, Math.min(90, +v.pct || 50)) }; } catch { return {}; } })() };
+const splitLayout = () => activeTab()?.layout || defaultLayout;
+const saveLayout = saveTabs;
 const MIN_PANE = { w: 180, h: 140 }; // px mínimos de cada painel
 
 function setPct(p, save = false) {
+  const layout = activeTab()?.layout;
+  if (!layout) return;
   const r = $("term-area").getBoundingClientRect(), len = layout.stack ? r.height : r.width;
   const min = len > 0 ? Math.min(45, (layout.stack ? MIN_PANE.h : MIN_PANE.w) / len * 100) : 10;
   layout.pct = Math.max(min, Math.min(100 - min, p));
@@ -281,7 +290,7 @@ function setPct(p, save = false) {
 
 /** Estado visual da divisão: classes, títulos, foco e botões. Chamado a cada renderTabs. */
 function paintSplit() {
-  const t = activeTab(), area = $("term-area"), sp = t?.split;
+  const t = activeTab(), area = $("term-area"), sp = t?.split, layout = splitLayout();
   if (!sp) { if (t) t.max = null; focusPane = 0; paneAct.clear(); }
   else if (t.max === 0) focusPane = 0;
   else if (t.max === 1) focusPane = 1;
@@ -326,22 +335,24 @@ function setFocusPane(n, dom = true) {
   paintSplit();
   if (dom) pane().focus();
   if (same) return;
+  saveTabs();
   appCursor = !!screens[target()?.key]?.app_cursor;
   updateBanner();
   afterDraw();
 }
 
 function toggleOrient() {
+  const layout = splitLayout();
   layout.stack = !layout.stack;
-  saveLayout();
   paintSplit();
-  setPct(layout.pct);
+  setPct(layout.pct, true);
 }
 function toggleMax() {
   const t = activeTab();
   if (!t?.split) return;
   t.max = t.max == null ? focusPane : null;
   paintSplit();
+  saveTabs();
   fit();
   pane().focus();
 }
@@ -353,6 +364,8 @@ function swapSides() {
   tabs[tabs.indexOf(t)] = sp;
   sp.split = t;
   t.split = null;
+  const layout = sp.layout = t.layout;
+  delete t.layout;
   sp.max = t.max == null ? null : 1 - t.max;
   t.max = null;
   active = sp.key;
@@ -406,10 +419,11 @@ async function split(t, conn, sid, meta) {
     try { ok = await invoke("term_attach", { conn, sessionId: sid, cols, rows }); } catch (e) { return banner(msg(e), "err"); }
     const s = conns[conn]?.sessions.find((s) => s.session_id === sid) || meta || { session_id: sid };
     window.histMeta?.(conn, s);
-    rec = { key, conn, sid, label: s.label, title: titleOf(conn, s), exited: ok?.state === "exited" ? ok.exit_code ?? 0 : null };
+    rec = { key, conn, sid, label: s.label, agent: s.agent, title: titleOf(conn, s), exited: ok?.state === "exited" ? ok.exit_code ?? 0 : null };
   }
   if (t.split) unsplit(t, false);
   t.split = rec;
+  t.layout ||= { ...defaultLayout };
   t.max = null;
   active = t.key;
   focusPane = 1;
@@ -421,6 +435,7 @@ function unsplit(t, redraw = true) {
   const sp = t.split;
   if (!sp) return;
   t.split = null;
+  delete t.layout;
   t.max = null;
   paneAct.delete(sp.key);
   if (!tabs.some((x) => x.key === sp.key)) tabs.splice(tabs.indexOf(t) + 1, 0, sp);
@@ -443,6 +458,7 @@ function closePane(n) {
   const t = activeTab(), sp = t?.split;
   if (!sp) return;
   t.split = null;
+  delete t.layout;
   t.max = null;
   focusPane = 0;
   if (n === 1) {
@@ -503,7 +519,7 @@ async function openSession(conn, s, focus = true) {
     let ok;
     try { ok = await invoke("term_attach", { conn, sessionId: s.session_id, cols, rows }); }
     catch (e) { return banner(msg(e), "err"); }
-    tabs.push({ key, conn, sid: s.session_id, label: s.label, title: titleOf(conn, s), exited: ok.state === "exited" ? ok.exit_code ?? 0 : null });
+    tabs.push({ key, conn, sid: s.session_id, label: s.label, agent: s.agent, title: titleOf(conn, s), exited: ok.state === "exited" ? ok.exit_code ?? 0 : null });
     window.histMeta?.(conn, s);
   }
   activate(key, focus);
@@ -551,7 +567,12 @@ async function refresh(conn) {
     const v = await invoke("term_list", { conn });
     conns[conn].sessions = v.sessions;
     conns[conn].profiles = v.profiles;
-  } catch { conns[conn].sessions = []; }
+    if (Array.isArray(v.agents)) {
+      conns[conn].agents = v.agents;
+      if (conn === LOCAL) window.syncAgentNames?.(v.agents);
+    }
+    conns[conn].sessionsLoaded = true;
+  } catch { if (conns[conn]) { conns[conn].sessions = []; conns[conn].sessionsLoaded = false; } }
   renderSidebar();
   // Ordem/grupos chegam depois: host lento não segura a lista de sessões.
   // `layoutOf` já cria um vazio no primeiro desenho: a marca de "buscado" é separada (senão a ordem salva nunca vinha).
@@ -608,7 +629,7 @@ function agentIcon(conn, agent) {
   agentIcons.get(k).then((u) => { if (u) { i.textContent = ""; i.style.backgroundImage = `url("${u}")`; } });
   return i;
 }
-const sessionKind = (label = "") => /\b(claude|openclaude|codex|antigravity)\b/i.test(label) ? "agent" : /\bssh\b|@/i.test(label) ? "ssh" : "shell";
+const sessionKind = (label = "", agent) => agent ? "agent" : /\b(claude|openclaude|codex|antigravity)\b/i.test(label) ? "agent" : /\bssh\b|@/i.test(label) ? "ssh" : "shell";
 let sideFilter = "";
 function sessionItem(conn, s) {
   const li = el("li"), b = el("button");
@@ -616,13 +637,12 @@ function sessionItem(conn, s) {
   const key = conn + "/" + s.session_id;
   b.dataset.key = key; // F2/Delete fora do terminal
   if (key === active) b.setAttribute("aria-current", "true");
-  // #11: nome = pasta atual (segue o `cd`), salvo se renomeado à mão.
+  // Nome = rótulo salvo no host (igual em toda máquina e após reiniciar); a pasta atual vai no subtítulo.
   const cwd = dropCwds[key] || s.cwd;
-  const auto = !layoutOf(conn).named[s.session_id] && baseName(cwd);
-  const name = el("span", "card-t", auto || (s.label || "Terminal").replace(/\\{2,}/g, "\\")); // host remoto manda barras escapadas
+  const name = el("span", "card-t", (s.label || "Terminal").replace(/\\{2,}/g, "\\")); // host remoto manda barras escapadas
   name.ondblclick = (e) => { e.stopPropagation(); renameSession(conn, s.session_id, name); };
   // Visual V1 Aurora: ícone pelo tipo, pasta atual (OSC 7) e estado por extenso.
-  const kind = sessionKind(s.label);
+  const kind = sessionKind(s.label, s.agent);
   li.dataset.kind = kind;
   const txt = el("span", "card-txt");
   txt.append(name, el("span", "card-s mono", cwd || (s.state === "exited" ? "sessão encerrada" : "")));
@@ -657,7 +677,7 @@ function sessionItem(conn, s) {
     st.onclick = (e) => { e.stopPropagation(); menu(st, badgeMenu(conn, s.session_id)); };
   }
   const tile = el("span", "tile", kind === "agent" ? null : KIND_ICON[kind]);
-  if (kind === "agent") tile.append(agentIcon(conn, (s.label.match(/\b(openclaude|claude|codex|antigravity)\b/i) || [, "?"])[1].toLowerCase()));
+  if (kind === "agent") tile.append(agentIcon(conn, s.agent || (s.label.match(/\b(openclaude|claude|codex|antigravity)\b/i) || [, "?"])[1].toLowerCase()));
   b.append(tile, txt, st);
   b.firstChild.setAttribute("aria-hidden", "true");
   if (busy.has(key)) b.append(actDot());
@@ -709,7 +729,7 @@ function splitCard(conn, s) {
 }
 
 // ---------- #9/#10/#37: grupos, arraste e ordem (salvos no host: `layout_get`/`layout_set`) ----------
-// Layout por conexão: { order: [sid], group: {sid: grupo manual}, named: {sid: true}, badge: {sid: chave}, pinned: grupo }.
+// Layout por conexão: { order: [sid], group: {sid: grupo manual}, badge: {sid: chave}, pinned: grupo }.
 const layouts = {};
 const layoutFetched = new Set();
 // Arraste de card por ponteiro: passa de 8 px, marca o alvo sob o cursor; ao soltar, chama o `__drop` dele.
@@ -736,7 +756,7 @@ document.addEventListener("pointercancel", cardStop);
 const baseName = (p) => (p || "").replace(/\\{2,}/g, "\\").split(/[\\/]/).filter(Boolean).pop() || "";
 function layoutOf(conn) {
   const L = layouts[conn] ||= {};
-  L.order ||= []; L.group ||= {}; L.named ||= {}; L.badge ||= {};
+  L.order ||= []; L.group ||= {}; L.badge ||= {};
   return L;
 }
 function saveSideOrder(conn) {
@@ -832,7 +852,7 @@ function newButton(conn) {
 
 function renderSidebar() {
   if ($("sidebar").querySelector("input.rename")) { tabsLater = true; return; }
-  const shown = conns[LOCAL].sessions.filter((s) => !sideFilter || (s.ssh ? "ssh" : sessionKind(s.label)) === sideFilter);
+  const shown = conns[LOCAL].sessions.filter((s) => !sideFilter || (s.ssh ? "ssh" : sessionKind(s.label, s.agent)) === sideFilter);
   $("local-ul").replaceChildren(...groupedItems(LOCAL, shown.filter((s) => !s.ssh)));
   // Categoria SSH: um card por servidor (user@host:porta), abas embaixo, como os outros PCs.
   const servers = new Map();
@@ -930,10 +950,19 @@ $("menu").onkeydown = (e) => {
 };
 document.addEventListener("mousedown", (e) => { if (!$("menu").hidden && !$("menu").contains(e.target)) closeMenu(false); });
 
-function profileMenu(anchor, conn) {
+window.setLocalProfiles = (list) => {
+  if (conns[LOCAL]) conns[LOCAL].profiles = list.map(({ profile_id, label }) => ({ profile_id, label }));
+};
+window.setLocalAgents = (list) => {
+  if (conns[LOCAL]) conns[LOCAL].agents = list;
+};
+async function profileMenu(anchor, conn) {
+  const agents = await window.agentsForConn(conn);
+  if (!anchor.isConnected || !conns[conn]) return;
   const p = conns[conn].profiles;
-  // #63: uma lista só, grupos "Shells" (perfis do host, cadastrados inclusive) e "Agentes" (abre o formulário já com o agente).
-  menu(anchor, p.length ? ["#Shells", ...p.map((x) => [x.label, () => newSession(conn, x)]), "#Agentes", ...Object.keys(AI_SUG).map((a) => [AGENT_NAME[a] || a, () => newAi(conn, undefined, a)])] : [["Nenhum perfil disponível."]]);
+  // #63: uma lista só, grupos "Shells" (perfis do host, cadastrados inclusive) e "Agentes" (da lista de Configurações > Agentes).
+  menu(anchor, ["#Shells", ...(p.length ? p.map((x) => [x.label, () => newSession(conn, x)]) : [["Nenhum perfil disponível."]]),
+    "#Agentes", ...(agents.length ? agents.map((a) => [a.label, () => newAi(conn, undefined, a.id)]) : [["Nenhum agente configurado."]])]);
 }
 
 // Agente de IA: newAi(conn) mora em agents.js (formulário do ticket 019).
@@ -976,11 +1005,26 @@ async function endSession(conn, s) {
 async function removeRemote(id) {
   const name = conns[id].name;
   if (!await ask(`Remover ${name}?`, `Este app esquece ${name}. Para usar de novo, será preciso um novo link. Para tirar o acesso lá também, remova este PC em Aparelhos no outro computador.`, "Remover este PC")) return;
-  for (const t of tabs.filter((t) => t.conn !== id && t.split?.conn === id)) { release(t.split); t.split = null; t.max = null; }
-  for (const t of tabs.filter((t) => t.conn === id)) await closeTab(t.key);
-  try { await invoke("remote_remove", { id }); } catch (e) { banner(msg(e), "err"); }
+  try { await invoke("remote_remove", { id }); } catch (e) { return banner(msg(e), "err"); }
+  for (const entry of [...pendingTabs]) {
+    const { tab, index } = entry;
+    if (connOfKey(tab.key) !== id && connOfKey(tab.split?.key ?? "") !== id) continue;
+    const keep = [tab, tab.split].find((t) => t && connOfKey(t.key) !== id);
+    if (resumeKey === tab.key || resumeKey === tab.split?.key) { resumeKey = keep?.key ?? null; resumePane = 0; }
+    if (keep) entry.tab = { key: keep.key, label: keep.label };
+    else {
+      pendingTabs.splice(pendingTabs.indexOf(entry), 1);
+      for (const other of pendingTabs) if (other.index > index) other.index--;
+    }
+  }
+  for (const t of tabs.filter((t) => t.conn !== id && t.split?.conn === id)) { release(t.split); t.split = null; delete t.layout; t.max = null; }
+  for (const t of tabs.filter((t) => t.conn === id)) {
+    if (t.split && t.split.conn !== id) unsplit(t, false);
+    await closeTab(t.key);
+  }
   delete conns[id];
-  refreshRemotes();
+  await refreshRemotes();
+  await resumeTabs();
 }
 
 // Adicionar PC
@@ -1111,6 +1155,8 @@ listen("term-conn", async ({ payload }) => {
     // anexa de novo as abas abertas, tanto na reconexão automática quanto no "Reconectar" depois de `closed`.
     const { cols, rows } = size();
     for (const t of allRecs().filter((t) => t.conn === id && t.exited == null)) invoke("term_attach", { conn: id, sessionId: t.sid, cols, rows }).catch(() => {});
+    await localStartup;
+    await resumeTabs();
   }
   renderSidebar();
   updateBanner();
@@ -1182,10 +1228,12 @@ $("screen2").addEventListener("keydown", termKey);
 for (const s of [$("screen"), $("screen2")]) {
   s.contentEditable = "true";
   s.spellcheck = false;
+  s.addEventListener("paste", (e) => { e.preventDefault(); paste(); });
   // Ditado (Win+H) reenvia a frase inteira a cada parcial: manda só a diferença.
   let draft = "";
   s.addEventListener("beforeinput", (e) => {
     e.preventDefault();
+    if (e.inputType === "insertFromPaste") { draft = ""; return; }
     const d = e.data || e.dataTransfer?.getData("text/plain") || "";
     // Teclado físico já vai por termKey; aqui chega ditado/IME, que manda a frase acumulada.
     if (e.inputType === "insertText" || e.inputType === "insertCompositionText" || e.inputType === "insertReplacementText") {
@@ -1298,7 +1346,7 @@ function paneKey(e) {
   const t = activeTab(), inTerm = !!e.target.closest?.(".terminal"), k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   let done = true;
   if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === "KeyD") splitNew();
-  else if (t?.split && inTerm && e.altKey && !e.ctrlKey && !e.shiftKey && ["ArrowLeft", "ArrowRight", ...(layout.stack ? ["ArrowUp", "ArrowDown"] : [])].includes(k)) setFocusPane(focusPane ? 0 : 1);
+  else if (t?.split && inTerm && e.altKey && !e.ctrlKey && !e.shiftKey && ["ArrowLeft", "ArrowRight", ...(splitLayout().stack ? ["ArrowUp", "ArrowDown"] : [])].includes(k)) setFocusPane(focusPane ? 0 : 1);
   else done = false;
   if (done) { e.preventDefault(); e.stopPropagation(); }
   return done;
@@ -1390,8 +1438,15 @@ for (const s of [$("screen"), $("screen2")]) {
 document.addEventListener("mouseup", () => { selecting.clear(); $("screen").classList.remove("sel-lock"); $("screen2").classList.remove("sel-lock"); setTimeout(flushDraw); });
 document.addEventListener("selectionchange", () => { if (!selecting.size) flushDraw(); });
 
+function selectionText() {
+  if (!hasSel()) return "";
+  const range = getSelection().getRangeAt(0), screen = pane();
+  if (range.commonAncestorContainer !== screen) return range.toString();
+  const rows = rowsEl(range.cloneContents());
+  return rows.map((row, i) => row.textContent + (i < rows.length - 1 && !row.dataset.wrapped ? "\n" : "")).join("");
+}
 function copySel() {
-  const s = hasSel() ? getSelection().toString() : "";
+  const s = selectionText();
   if (!s) return;
   invoke("clip_copy", { text: s }).catch((err) => banner(msg(err), "err"));
   getSelection().removeAllRanges();
@@ -1442,7 +1497,7 @@ function screenKey(e) {
 // Menu de contexto da tela (substitui o nativo do WebView: Recarregar, Inspecionar…).
 function ctxMenu(x, y) {
   const at = { getBoundingClientRect: () => ({ left: x, bottom: y }), focus: () => pane().focus() };
-  const sp = activeTab()?.split, sel = hasSel() ? getSelection().toString() : "";
+  const sp = activeTab()?.split, sel = selectionText();
   // A9 (#32/#34): Copiar/Colar, Tema, fontes, Paleta, Nova sessão, Reabrir e Atalhos saíram do menu.
   menu(at, [
     { row: [["🔍", "Buscar", openFind, binds.find], ["⌫", "Limpar", clearTab, binds.clear],
@@ -1735,7 +1790,7 @@ ro.observe($("screen2"));
 // ---------- Divisor (sash), cabeçalhos dos painéis e arrastar aba para dividir ----------
 (() => {
   const sash = $("sash"), area = $("term-area");
-  const at = (e) => { const r = area.getBoundingClientRect(); return layout.stack ? (e.clientY - r.top) / r.height * 100 : (e.clientX - r.left) / r.width * 100; };
+  const at = (e) => { const r = area.getBoundingClientRect(); return splitLayout().stack ? (e.clientY - r.top) / r.height * 100 : (e.clientX - r.left) / r.width * 100; };
   sash.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -1753,6 +1808,7 @@ ro.observe($("screen2"));
   sash.addEventListener("pointercancel", end);
   sash.addEventListener("dblclick", () => setPct(50, true));
   sash.addEventListener("keydown", (e) => {
+    const layout = splitLayout();
     const back = layout.stack ? "ArrowUp" : "ArrowLeft", fwd = layout.stack ? "ArrowDown" : "ArrowRight";
     if (e.key === back || e.key === fwd) setPct(layout.pct + (e.key === fwd ? 2 : -2), true);
     else if (e.key === "Enter" || e.key === "Home") setPct(50, true);
@@ -1816,25 +1872,85 @@ ro.observe($("screen2"));
 // ---------- Início ----------
 $("local-new").onclick = () => profileMenu($("local-new"), LOCAL);
 $("empty-new").onclick = () => newSession(LOCAL);
-// Retomar: abre em abas todas as sessões locais vivas (inclusive as restauradas do disco),
-// na ordem das abas da última vez e voltando para a aba que estava ativa (salvas em saveTabs).
-refresh(LOCAL).then(async () => {
-  let saved = { order: [], active: null, splits: {} };
-  try { saved = { ...saved, ...JSON.parse(localStorage.getItem("tabs-state") || "{}") }; } catch {}
-  const pos = (s) => { const i = saved.order.indexOf(LOCAL + "/" + s.session_id); return i < 0 ? Infinity : i; };
-  const list = (conns[LOCAL].sessions || []).filter((s) => s.state !== "closed").sort((a, b) => pos(a) - pos(b));
-  restoring = true;
-  for (const s of list) await openSession(LOCAL, s).catch(() => {});
-  // Divisões salvas: se as duas sessões voltaram como abas separadas, junta numa só.
-  for (const [main, other] of Object.entries(saved.splits || {})) {
-    const m = tabs.find((t) => t.key === main), o = tabs.find((t) => t.key === other);
-    if (m && o && m !== o && !m.split && !o.split) await split(m, o.conn, o.sid).catch(() => {});
+// Retoma na ordem salva; uma divisão só volta quando os dois hosts responderem.
+const connOfKey = (key) => key.split("/")[0];
+let resumeQueue = Promise.resolve();
+function resumeTabs() {
+  resumeQueue = resumeQueue.then(async () => {
+    for (const entry of [...pendingTabs]) {
+      const { tab, index } = entry;
+      const records = [tab, tab.split].filter(Boolean);
+      if (!records.every(({ key }) => {
+        const c = conns[connOfKey(key)];
+        return c?.status.state === "ready" && c.sessionsLoaded;
+      })) continue;
+      const opened = [];
+      let retry = false;
+      for (const { key } of records) {
+        const conn = connOfKey(key), sid = key.slice(conn.length + 1);
+        const existing = tabs.find((t) => t.key === key && !t.split);
+        if (existing) { opened.push(existing); continue; }
+        if (allRecs().some((t) => t.key === key)) continue;
+        const s = conns[conn]?.sessions.find((s) => s.session_id === sid && !["closed", "exited"].includes(s.state));
+        if (!s) continue;
+        const ok = await invoke("term_attach", { conn, sessionId: sid, ...size() }).catch(() => null);
+        if (!ok) { retry = true; break; }
+        if (ok.state === "exited") continue;
+        opened.push({ key, conn, sid, label: s.label, agent: s.agent, title: titleOf(conn, s), exited: null });
+        window.histMeta?.(conn, s);
+      }
+      const i = pendingTabs.indexOf(entry);
+      if (retry || i < 0) continue;
+      const [main, split] = opened;
+      pendingTabs.splice(i, 1);
+      if (main) {
+        for (const record of opened) {
+          const at = tabs.indexOf(record);
+          if (at >= 0) tabs.splice(at, 1);
+        }
+        if (split) Object.assign(main, { split, layout: { ...defaultLayout, ...tab.layout }, max: tab.max });
+        tabs.splice(Math.max(0, index - i), 0, main);
+      } else {
+        for (const entry of pendingTabs) if (entry.index > index) entry.index--;
+      }
+      const resume = resumeKey === tab.key || resumeKey === tab.split?.key;
+      if (resume) resumeKey = null;
+      if (main && (resume || active === split?.key)) {
+        focusPane = split && (resume ? resumePane === 1 : true) ? 1 : 0;
+        active = main.key;
+      }
+    }
+    restoring = false;
+    if (active || tabs.length) activate(active ?? tabs[0].key, false);
+    else saveTabs();
+  });
+  return resumeQueue;
+}
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem("tabs-state") || "{}") || {}; } catch {}
+resumeKey = saved.active ?? null;
+resumePane = saved.focusPane ?? 0;
+if (Array.isArray(saved.tabs)) pendingTabs = saved.tabs.map((tab, index) => ({ tab, index }));
+const localStartup = refresh(LOCAL).then(() => {
+  if (!Array.isArray(saved.tabs)) {
+    const order = [...(saved.order || [])];
+    for (const s of conns[LOCAL].sessions) {
+      const key = LOCAL + "/" + s.session_id;
+      if (s.state !== "closed" && !order.includes(key)) order.push(key);
+    }
+    const splits = saved.splits || {};
+    const secondary = new Set(Object.values(splits));
+    pendingTabs = order.filter((key) => !secondary.has(key)).map((key, index) => ({
+      index, tab: { key, ...(splits[key] && { split: { key: splits[key] } }) },
+    }));
   }
-  restoring = false;
-  const back = tabs.find((t) => t.key === saved.active || t.split?.key === saved.active) || tabs.find((t) => t.key === active) || tabs[0];
-  if (back) activate(back.key);
+  return resumeTabs();
 });
-refreshRemotes();
+refreshRemotes().then(() => Promise.all(remoteOrder.filter((id) => conns[id].status.state === "ready").map(async (id) => {
+  await refresh(id);
+  await localStartup;
+  await resumeTabs();
+})));
 // Sessões criadas pelo celular aparecem sozinhas; não redesenha a lista sob o foco do teclado.
 // ponytail: polling de 5 s; trocar por evento do host quando C3 tiver aviso de sessão nova.
 setInterval(() => { if (!document.hidden && !$("sidebar").contains(document.activeElement)) refresh(LOCAL); }, 5000);
