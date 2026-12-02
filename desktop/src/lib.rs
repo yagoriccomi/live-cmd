@@ -76,6 +76,14 @@ async fn remote_fingerprint(pc: &impl PeerConnection) -> Result<[u8; 32]> {
     let certs = pc.sctp().await.ok_or("sctp")?.transport().get_remote_certificates().await?;
     Ok(Sha256::digest(certs.first().ok_or("no remote certificate")?).into())
 }
+/// Tipos do par ICE escolhido, `local/remoto` (host, srflx, prflx, relay): relay = passou pelo TURN.
+async fn ice_pair(pc: &impl PeerConnection) -> String {
+    let Some(sctp) = pc.sctp().await else { return "?".into() };
+    match sctp.transport().ice_transport().get_selected_candidate_pair().await {
+        Ok(Some(p)) => format!("{}/{}", p.local().typ, p.remote().typ),
+        _ => "?".into(),
+    }
+}
 fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
     // Acima de PAUSE o envio de saída já para (C3 §6); o limite só evita `send` bloqueante no loop.
     PeerConnectionBuilder::new()
@@ -1269,6 +1277,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                     match event {
                         Some(DataChannelEvent::OnOpen) => {
                             opened = true; channel_open.notify_one();
+                            hlog(&format!("tentativa {id}: par ICE {}", ice_pair(&pc).await));
                             match (remote_fingerprint(&pc).await, host.reload()) {
                                 (Err(_), _) => auth::Error::Unauthorized,
                                 (_, Err(_)) => auth::Error::IoError,
