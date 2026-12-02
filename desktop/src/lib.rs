@@ -76,6 +76,23 @@ async fn remote_fingerprint(pc: &impl PeerConnection) -> Result<[u8; 32]> {
     let certs = pc.sctp().await.ok_or("sctp")?.transport().get_remote_certificates().await?;
     Ok(Sha256::digest(certs.first().ok_or("no remote certificate")?).into())
 }
+/// Só o tipo da mensagem recusada, nunca o conteúdo: `type` do JSON (até 32 caracteres seguros)
+/// ou, se não der para ler, o tamanho e o primeiro byte em hex.
+fn rejected_kind(data: &[u8]) -> String {
+    let ty = serde_json::from_slice::<Value>(data).ok().and_then(|v| v["type"].as_str().map(str::to_owned));
+    match ty {
+        Some(t) => t.chars().take(32).map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '?' }).collect(),
+        None => format!("ilegível ({} bytes, 0x{:02x})", data.len(), data.first().copied().unwrap_or(0)),
+    }
+}
+/// Tipos do par ICE escolhido, `local/remoto` (host, srflx, prflx, relay): relay = passou pelo TURN.
+async fn ice_pair(pc: &impl PeerConnection) -> String {
+    let Some(sctp) = pc.sctp().await else { return "?".into() };
+    match sctp.transport().ice_transport().get_selected_candidate_pair().await {
+        Ok(Some(p)) => format!("{}/{}", p.local().typ, p.remote().typ),
+        _ => "?".into(),
+    }
+}
 fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
     // Acima de PAUSE o envio de saída já para (C3 §6); o limite só evita `send` bloqueante no loop.
     PeerConnectionBuilder::new()
@@ -1273,6 +1290,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                     match event {
                         Some(DataChannelEvent::OnOpen) => {
                             opened = true; channel_open.notify_one();
+                            hlog(&format!("tentativa {id}: par ICE {}", ice_pair(&pc).await));
                             match (remote_fingerprint(&pc).await, host.reload()) {
                                 (Err(_), _) => auth::Error::Unauthorized,
                                 (_, Err(_)) => auth::Error::IoError,
@@ -1284,7 +1302,9 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                         }
                         Some(DataChannelEvent::OnMessage(m)) => match hs.as_mut() {
                             Some(h) if h.state() == auth::State::Authenticated => {
-                                match tokio::time::timeout(Duration::from_secs(2), c3_message(ch, id, &host, live.as_mut().unwrap(), &m.data, m.is_string)).await?? { Some(e) => e, None => continue }
+                                match tokio::time::timeout(Duration::from_secs(2), c3_message(ch, id, &host, live.as_mut().unwrap(), &m.data, m.is_string)).await?? {
+                                    Some(auth::Error::InvalidMessage) => { hlog(&format!("tentativa {id}: INVALID_MESSAGE em {}", rejected_kind(&m.data))); auth::Error::InvalidMessage }
+                                    Some(e) => e, None => continue }
                             }
                             Some(h) => {
                                 let parsed = if m.is_string { std::str::from_utf8(&m.data).map_err(|_| auth::Error::InvalidMessage).and_then(|t| auth::parse_msg(t, id)) } else { Err(auth::Error::InvalidMessage) };
@@ -1305,6 +1325,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                                         }
                                         continue;
                                     }
+                                    Err(auth::Error::InvalidMessage) => { hlog(&format!("tentativa {id}: INVALID_MESSAGE no handshake em {}", rejected_kind(&m.data))); auth::Error::InvalidMessage }
                                     Err(e) => e,
                                 }
                             }
@@ -1526,7 +1547,7 @@ pub fn revoke_offline(data_dir: &Path, client_pk: [u8; 32]) -> std::result::Resu
     host.revoke(client_pk).map_err(|e| e.code().into())
 }
 /// Laço de presença (SPEC-C1-presenca §8): um WS na sala com várias tentativas em paralelo; ao cair, reabre.
-/// Backoff 1 s dobrando até 30 s; zera depois de um `ready`.
+/// Backoff 1 s dobrando até 300 s (5 min, commit 861eb30); zera depois de um `ready`.
 async fn presence(i: &Inner) {
     let mut stop = i.stop.subscribe();
     let mut backoff = Duration::from_secs(1);
@@ -1547,6 +1568,15 @@ async fn presence(i: &Inner) {
 }
 #[cfg(test)]
 mod tests {
+    /// 037: o log de INVALID_MESSAGE traz só o tipo, nunca o conteúdo.
+    #[test]
+    fn rejected_kind_so_tipo() {
+        use super::rejected_kind;
+        assert_eq!(rejected_kind(br#"{"type":"session_input","data":"segredo"}"#), "session_input");
+        assert_eq!(rejected_kind(br#"{"type":"a b\n"}"#), "a?b?");
+        assert_eq!(rejected_kind(b"\x7fsegredo"), "ilegível (8 bytes, 0x7f)");
+        assert!(!rejected_kind(br#"{"data":"segredo"}"#).contains("segredo"));
+    }
     /// Mesmo vetor de `signaling/signaling.test.ts` (Node `createHmac('sha1','s3cret')`), sem ler o `.env` real.
     #[test]
     fn turn_env_hmac_e_relay() {
@@ -2479,6 +2509,28 @@ a=max-message-size:1024
     }
     /// S2 (P14): dois clientes negociam ao mesmo tempo na mesma ws de presença; cada um tem C2 próprio,
     /// ecoa C3 em paralelo, e a queda de um não derruba o outro nem o socket de presença.
+    /// 038 (keepalive de 4bc9e50): WS de presença conectado que para de mandar quadros sai com
+    /// "websocket silent" após 75 s, para o laço reconectar. Relógio pausado: não espera 75 s reais.
+    #[tokio::test(flavor = "current_thread")]
+    async fn presenca_silenciosa_75s_reconecta() {
+        let (host, _path, _tmp) = store("silent");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move { run(&format!("ws://127.0.0.1:{port}"), ROOM, host, &Link::default(), tokio::sync::watch::channel(false).1, &mut Vec::new(), false).await });
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        assert!(envelope_any(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap()["type"] == "hello");
+        // Worker mudo: não lê (sem pong automático) nem escreve. Só agora pausa, depois do connect real.
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let err = task.await.unwrap().unwrap_err().to_string();
+        assert_eq!(err, "websocket silent");
+        let took = start.elapsed();
+        // Checagem só no tick do ping (30/60/90 s): o primeiro tick com > 75 s mudo é o de 90 s.
+        assert!(took > Duration::from_secs(75) && took < Duration::from_secs(91), "{took:?}");
+        drop(ws);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn s2_two_clients_simultaneous() {
         let _heavy = HEAVY.lock().await;
