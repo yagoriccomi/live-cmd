@@ -42,6 +42,8 @@ function helpers() {
   const S = () => "/session/" + id;
   const h = {
     js: (src, ...args) => wd("POST", S() + "/execute/sync", { script: src, args }),
+    // WebDriver cru na sessão atual (ex.: trocar de janela: `h.wd("POST", "/window", { handle })`).
+    wd: (m, p, b) => wd(m, S() + p, b),
     async until(src, ms = 10000, ...args) {
       const end = Date.now() + ms;
       for (;;) { const v = await h.js(src, ...args); if (v) return v; if (Date.now() > end) throw new Error("tempo esgotado: " + src); await sleep(150); }

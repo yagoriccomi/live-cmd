@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="aurora.css">
 <script src="links.js" defer></script>
+<script src="tree.js" defer></script>
 <script src="terminal.js" defer></script>
 <script src="extras.js" defer></script>
 <script src="agents.js" defer></script>
@@ -105,6 +106,8 @@
       </div>
     </section>
     </section>
+    <div class="term-row">
+    <nav class="tree" id="tree" aria-label="Árvore de arquivos" hidden></nav>
     <div class="term-area" id="term-area">
       <div class="terminal" id="screen" tabindex="0" aria-label="Terminal" aria-roledescription="terminal"><span class="measure" id="measure" aria-hidden="true">WWWWWWWWWW</span></div>
       <div class="find-bar" id="find" role="search" hidden>
@@ -330,6 +333,16 @@
               <p id="sb-e" class="field-error" hidden>Use um número inteiro de 100 a 100000.</p>
               <p id="sb-msg" class="ok-text" role="status"></p>
             </fieldset>
+            <fieldset id="cfg-xfer"><legend>Transferência de arquivos</legend>
+              <label for="xt-small">Pequeno até (MB): envio direto</label>
+              <input id="xt-small" type="number" min="1" step="1" aria-describedby="xt-e">
+              <label for="xt-medium">Médio até (MB): blocos com retomada</label>
+              <input id="xt-medium" type="number" min="1" step="1" aria-describedby="xt-e">
+              <label for="xt-rate">Limite de banda dos grandes (KB/s, 0 = sem limite)</label>
+              <div class="inline"><input id="xt-rate" type="number" min="0" step="1" aria-describedby="xt-e"><button type="button" id="xt-save">Salvar</button></div>
+              <p id="xt-e" class="field-error" hidden>Use inteiros: pequeno de 1 em diante, médio maior ou igual ao pequeno, limite 0 ou mais.</p>
+              <p id="xt-msg" class="ok-text" role="status"></p>
+            </fieldset>
             <fieldset id="cfg-turn"><legend>TURN (relay)</legend>
               <label for="turn-env">Arquivo .env do TURN</label>
               <div class="inline"><input id="turn-env" type="text" spellcheck="false" aria-describedby="turn-help"><button type="button" id="turn-save">Salvar</button></div>
@@ -359,6 +372,7 @@
           </form>
         </div>
       </section>
+    </div>
     </div>
     </div>
   </main>
@@ -424,6 +438,14 @@
     <p class="muted">Pasta e git no card: o shell do servidor precisa avisar a pasta. No bash, ponha no <code>~/.bashrc</code>:<br><code class="mono">PROMPT_COMMAND='printf "\e]7;file://%s%s\a" "$HOSTNAME" "$PWD"'</code></p>
     <div class="alert alert-danger" role="alert" id="ssh-err" hidden><p></p></div>
     <div class="actions"><button type="button" id="ssh-cancel">Cancelar</button><button type="button" class="btn-primary" id="ssh-ok">Salvar</button></div>
+  </dialog>
+</div>
+<div class="dialog-scrim" id="pick-scrim" hidden>
+  <dialog open aria-modal="true" aria-labelledby="pick-t" id="pick">
+    <h3 id="pick-t">Pasta do projeto no servidor</h3>
+    <p class="small">Os arquivos vão para <code>archives</code> dentro dela. <span id="pick-p" class="mono"></span></p>
+    <ul id="pick-l" class="tree-list" style="max-height:50vh;overflow:auto;list-style:none;padding:0"></ul>
+    <div class="actions"><button type="button" id="pick-cancel">Cancelar</button><button type="button" id="pick-ok">Usar esta pasta</button></div>
   </dialog>
 </div>
 <div class="dialog-scrim" id="ask-scrim" hidden>

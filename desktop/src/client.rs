@@ -31,9 +31,16 @@ pub fn parse_pair_link(uri: &str, allowlist: &[&str]) -> std::result::Result<(Re
     Ok((RemotePin { host_pk: p.host_pk, room: p.session, server: p.server }, p.otk))
 }
 
-enum Outbound { Ctl(Value), Frame(proto::Frame), Upload(Upload) }
-/// Envio de arquivo (C4 §4) pelo `file-channel`: `init` pronto, bytes em memória, resposta final em `done`.
-struct Upload { fid: [u8; 16], init: Value, data: Vec<u8>, done: smpsc::Sender<std::result::Result<Option<String>, String>> }
+enum Outbound { Ctl(Value), Frame(proto::Frame), Upload(FileJob) }
+/// Progresso (feito, total) em bytes; devolver `false` cancela a transferência.
+pub type Prog = Arc<dyn Fn(u64, u64) -> bool + Send + Sync>;
+type Done<T> = smpsc::Sender<std::result::Result<T, String>>;
+/// Trabalho no `file-channel` (C4): pedido de controle, envio ou recebimento, cada um na sua tarefa.
+enum FileJob { Ctl(Value, Done<Value>), Up(Upload), Down(Download) }
+/// Envio (C4 §4) lido do disco chunk a chunk; `resume` = `file_resume` do mesmo `fid` em vez do init.
+struct Upload { fid: [u8; 16], init: Value, path: std::path::PathBuf, resume: bool, zstd: bool, prog: Prog, on_extract: Option<Arc<dyn Fn() + Send + Sync>>, done: Done<Option<String>> }
+/// Recebimento (C4 §5) para `dst`, continuando dos chunks inteiros que `dst` já tem.
+struct Download { path: String, dst: std::path::PathBuf, zstd: bool, prog: Prog, done: Done<()> }
 enum Wire { Local { conn: ConnId, pk: Pk, _reg: Reg }, Remote(mpsc::UnboundedSender<Outbound>), Pipe(ipc::PipeLink) }
 struct Shared {
     on: OnEvent,
@@ -187,17 +194,48 @@ impl Client {
     }
 
     /// Envia `path` deste PC para `target_dir` do host (`None` = pasta padrão do host). Bloqueia até `file_complete`; devolve o caminho gravado (host antigo: `None`).
-    /// ponytail: arquivo inteiro em memória e sem `file_resume`; queda no meio = erro. Ler em blocos e retomar se arquivos grandes virarem uso comum.
     pub fn upload(&self, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>) -> std::result::Result<Option<String>, String> {
-        let Wire::Remote(tx) = &self.wire else { return Err("INVALID_MESSAGE".into()) };
+        self.upload_stream(&Self::new_fid()?, false, false, path, target_dir, session_id, kind, Arc::new(|_, _| true), None)
+    }
+    pub fn new_fid() -> std::result::Result<[u8; 16], String> { auth::uuid_bytes(&uuid_v4()?).ok_or_else(|| "IO_ERROR".into()) }
+    /// Capacidades do host (`caps_ok`); host antigo ou erro = vazio.
+    pub fn caps(&self) -> Vec<String> {
+        self.request(json!({"type":"session_attach","session_id":crate::extras::CAPS_PROBE,"from_offset":null})).ok()
+            .and_then(|v| serde_json::from_value(v["caps"].clone()).ok()).unwrap_or_default()
+    }
+    /// Envio em streaming: SHA numa passada prévia, depois só os chunks que o host pede. Queda: chamar de novo com o mesmo `fid` e `resume = true`.
+    /// `zstd`: só com a cap `zstd` do host ([`Client::caps`]); o SHA continua o do arquivo original.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_stream(&self, fid: &[u8; 16], resume: bool, zstd: bool, path: &Path, target_dir: Option<&str>, session_id: Option<&str>, kind: Option<&str>, prog: Prog, on_extract: Option<Arc<dyn Fn() + Send + Sync>>) -> std::result::Result<Option<String>, String> {
         let filename = path.file_name().and_then(|n| n.to_str()).ok_or("INVALID_MESSAGE")?.to_owned();
-        let data = std::fs::read(path).map_err(|_| "IO_ERROR")?;
-        let fid = auth::uuid_bytes(&uuid_v4()?).ok_or("IO_ERROR")?;
-        let init = json!({"type":"file_upload_init","file_id":proto::uuid_str(&fid),"session_id":session_id,"filename":filename,"target_dir":target_dir,
-            "size_bytes":data.len().to_string(),"chunk_size":files::CHUNK,"total_chunks":files::total_chunks(data.len() as u64),"sha256":files::hex(&files::sha(&data)),"overwrite":false,"kind":kind});
+        let init = if resume { Value::Null } else {
+            let mut f = std::fs::File::open(path).map_err(|_| "IO_ERROR")?;
+            let size = f.metadata().map_err(|_| "IO_ERROR")?.len();
+            let sha = hash_read(&mut f).map_err(|_| "IO_ERROR")?;
+            let mut v = json!({"type":"file_upload_init","file_id":proto::uuid_str(fid),"session_id":session_id,"filename":filename,"target_dir":target_dir,
+                "size_bytes":size.to_string(),"chunk_size":files::CHUNK,"total_chunks":files::total_chunks(size),"sha256":files::hex(&sha),"overwrite":false,"kind":kind});
+            if zstd { v["encoding"] = "zstd".into(); }
+            v
+        };
         let (done, wait) = smpsc::channel();
-        tx.send(Outbound::Upload(Upload { fid, init, data, done })).map_err(|_| "NOT_CONNECTED")?;
+        self.file_job(FileJob::Up(Upload { fid: *fid, init, path: path.to_owned(), resume, zstd, prog, on_extract, done }))?;
         wait.recv().map_err(|_| "NOT_CONNECTED")?
+    }
+    /// Baixa `path` do host para `dst` (continua do que `dst` já tem); confere SHA de cada chunk e do arquivo inteiro.
+    pub fn download(&self, path: &str, dst: &Path, zstd: bool, prog: Prog) -> std::result::Result<(), String> {
+        let (done, wait) = smpsc::channel();
+        self.file_job(FileJob::Down(Download { path: path.to_owned(), dst: dst.to_owned(), zstd, prog, done }))?;
+        wait.recv().map_err(|_| "NOT_CONNECTED")?
+    }
+    /// Pedido de controle do `file-channel` (`fs_list`, ...) com resposta; `error` vira `Err(code)`.
+    pub fn file_request(&self, body: Value) -> std::result::Result<Value, String> {
+        let (done, wait) = smpsc::channel();
+        self.file_job(FileJob::Ctl(body, done))?;
+        wait.recv().map_err(|_| "NOT_CONNECTED")?
+    }
+    fn file_job(&self, j: FileJob) -> std::result::Result<(), String> {
+        let Wire::Remote(tx) = &self.wire else { return Err("INVALID_MESSAGE".into()) };
+        tx.send(Outbound::Upload(j)).map_err(|_| "NOT_CONNECTED".into())
     }
 
     fn send(&self, f: proto::Frame) -> std::result::Result<(), String> {
@@ -436,51 +474,186 @@ async fn attempt_once(pin: &RemotePin, otk: Option<[u8; 32]>, sk: &SigningKey, s
     let _ = tokio::time::timeout(Duration::from_secs(2), pc.close()).await;
     r
 }
-/// Uploads em fila, um por vez, no `file-channel` (C4 §4/§7): init, fragmentos com pausa no `bufferedAmount`, espera `file_complete`.
-/// Upload que falha não derruba a conexão do terminal: o erro volta para quem pediu.
-async fn file_pump(fc: Arc<dyn DataChannel>, id: String, mut rx: mpsc::UnboundedReceiver<Upload>) {
-    while let Some(u) = rx.recv().await {
-        let r = upload_one(&fc, &id, &u).await;
-        let _ = u.done.send(r);
+type R2<T> = std::result::Result<T, String>;
+type Routes = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<(bool, Vec<u8>)>>>>;
+/// `file-channel` (C4 §4/§5/§7): um leitor distribui mensagens por `request_id`/`file_id`; cada trabalho roda na sua tarefa,
+/// então listar pasta não espera um envio grande. Falha de um arquivo não derruba o terminal: o erro volta para quem pediu.
+async fn file_pump(fc: Arc<dyn DataChannel>, id: String, mut rx: mpsc::UnboundedReceiver<FileJob>) {
+    let routes: Routes = Default::default();
+    let (r2, fc2) = (routes.clone(), fc.clone());
+    let reader = tokio::spawn(async move {
+        while let Some(e) = fc2.poll().await {
+            let DataChannelEvent::OnMessage(m) = e else { if matches!(e, DataChannelEvent::OnClose) { break } continue };
+            let keys: Vec<String> = if m.is_string {
+                let v: Value = serde_json::from_slice(&m.data).unwrap_or_default();
+                ["request_id", "file_id"].iter().filter_map(|k| v[*k].as_str().map(str::to_owned)).collect()
+            } else { m.data.get(1..17).map(|b| vec![proto::uuid_str(b.try_into().unwrap())]).unwrap_or_default() };
+            let r = r2.lock().unwrap();
+            if let Some(tx) = keys.iter().find_map(|k| r.get(k)) { let _ = tx.send((m.is_string, m.data.to_vec())); }
+        }
+        // Sem canal: os trabalhos veem o fim da fila e devolvem NOT_CONNECTED.
+        r2.lock().unwrap().clear();
+    });
+    while let Some(j) = rx.recv().await {
+        let (fc, id, routes) = (fc.clone(), id.clone(), routes.clone());
+        tokio::spawn(async move {
+            let mut ch = Chan { fc, id, routes, keys: vec![], rx: None };
+            match j {
+                FileJob::Ctl(b, done) => { let r = ch.ctl(b).await; ch.close(); let _ = done.send(r); }
+                FileJob::Up(u) => { let r = upload_one(&mut ch, &u).await; ch.close(); let _ = u.done.send(r); }
+                FileJob::Down(d) => { let r = download_one(&mut ch, &d).await; ch.close(); let _ = d.done.send(r); }
+            }
+        });
     }
+    reader.abort();
 }
-async fn upload_one(fc: &Arc<dyn DataChannel>, id: &str, u: &Upload) -> std::result::Result<Option<String>, String> {
-    let e = |_: webrtc::error::Error| "NOT_CONNECTED".to_string();
-    let mut init = u.init.clone();
-    let rid = uuid_v4()?;
-    (init["v"], init["connection_id"], init["request_id"]) = (1.into(), id.into(), rid.as_str().into());
-    fc.send_text(&init.to_string()).await.map_err(e)?;
-    let fid = proto::uuid_str(&u.fid);
-    // Lê controles deste arquivo; `file_ack` é ignorado. ponytail: 60 s sem resposta = falha; ajustar se o host demorar em disco lento.
-    let next = || async {
-        tokio::time::timeout(Duration::from_secs(60), async { loop {
-            match fc.poll().await {
-                Some(DataChannelEvent::OnMessage(m)) if m.is_string => {
-                    let v: Value = serde_json::from_slice(&m.data).map_err(|_| "INVALID_MESSAGE".to_string())?;
-                    if v["file_id"] != fid.as_str() && v["request_id"] != rid.as_str() { continue }
-                    if v["type"] == "error" { return Err(v["code"].as_str().unwrap_or("INVALID_MESSAGE").to_owned()) }
-                    if v["type"] != "file_ack" { return Ok(v) }
-                }
-                Some(DataChannelEvent::OnClose) | None => return Err("NOT_CONNECTED".into()),
-                _ => {}
-            }
-        } }).await.map_err(|_| "EXPIRED".to_string())?
-    };
-    let ok = next().await?;
-    let saved = |v: &Value| v["path"].as_str().map(str::to_owned);
-    if ok["type"] == "file_complete" { return Ok(saved(&ok)) }
-    for r in ok["missing"]["ranges"].as_array().ok_or("INVALID_MESSAGE")? {
-        let (a, b) = (r[0].as_u64().ok_or("INVALID_MESSAGE")? as usize, r[1].as_u64().ok_or("INVALID_MESSAGE")? as usize);
-        for i in a..b {
-            let c = &u.data[i * files::CHUNK as usize..((i + 1) * files::CHUNK as usize).min(u.data.len())];
-            for f in files::frags(u.fid, i as u32, c) {
-                // §7: pausa enquanto o buffer passa de 128 KiB (mesmo limite do teste de vazão no loopback).
-                while fc.outstanding_bytes().await.map_err(e)? > (128 << 10) { tokio::time::sleep(Duration::from_millis(2)).await; }
-                fc.send(f[..].into()).await.map_err(e)?;
-            }
+/// Ponta de um trabalho no `file-channel`: chaves registradas no leitor e a fila do que chegou para elas.
+struct Chan { fc: Arc<dyn DataChannel>, id: String, routes: Routes, keys: Vec<String>, rx: Option<mpsc::UnboundedReceiver<(bool, Vec<u8>)>> }
+impl Chan {
+    fn listen(&mut self, key: &str) {
+        let tx = match &self.rx { Some(_) => self.routes.lock().unwrap()[&self.keys[0]].clone(), None => { let (tx, rx) = mpsc::unbounded_channel(); self.rx = Some(rx); tx } };
+        self.routes.lock().unwrap().insert(key.to_owned(), tx);
+        self.keys.push(key.to_owned());
+    }
+    fn close(&self) { let mut r = self.routes.lock().unwrap(); for k in &self.keys { r.remove(k); } }
+    /// Controle com `v`/`connection_id`; `rid` = gera `request_id` e escuta a resposta.
+    async fn send(&mut self, mut v: Value, rid: bool) -> R2<()> {
+        (v["v"], v["connection_id"]) = (1.into(), self.id.as_str().into());
+        if rid { let r = uuid_v4()?; self.listen(&r); v["request_id"] = r.into(); }
+        self.fc.send_text(&v.to_string()).await.map_err(|_| "NOT_CONNECTED".to_string())
+    }
+    async fn ctl(&mut self, b: Value) -> R2<Value> { self.send(b, true).await?; self.text().await }
+    async fn raw_within(&mut self, d: Duration) -> Option<R2<(bool, Vec<u8>)>> {
+        let Some(rx) = self.rx.as_mut() else { return Some(Err("NOT_CONNECTED".into())) };
+        match tokio::time::timeout(d, rx.recv()).await {
+            Err(_) => None,
+            Ok(Some(m)) => Some(Ok(m)),
+            Ok(None) => Some(Err("NOT_CONNECTED".into())),
         }
     }
-    loop { let v = next().await?; if v["type"] == "file_complete" { return Ok(saved(&v)) } }
+    /// Próxima mensagem. ponytail: 60 s sem nada = falha; ajustar se o host demorar em disco lento.
+    async fn raw(&mut self) -> R2<(bool, Vec<u8>)> { self.raw_within(Duration::from_secs(60)).await.unwrap_or_else(|| Err("EXPIRED".into())) }
+    /// Próximo controle que não seja `file_ack`; `error` vira `Err(code)`.
+    async fn text(&mut self) -> R2<Value> {
+        loop {
+            let (s, b) = self.raw().await?;
+            if !s { continue }
+            let v: Value = serde_json::from_slice(&b).map_err(|_| "INVALID_MESSAGE".to_string())?;
+            if v["type"] == "error" { return Err(v["code"].as_str().unwrap_or("INVALID_MESSAGE").to_owned()) }
+            if v["type"] != "file_ack" { return Ok(v) }
+        }
+    }
+}
+/// SHA-256 lendo em blocos (arquivo de qualquer tamanho).
+fn hash_read(r: &mut impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    use sha2::Digest;
+    let (mut h, mut b) = (sha2::Sha256::new(), vec![0; 1 << 20]);
+    loop { let n = r.read(&mut b)?; if n == 0 { return Ok(h.finalize().into()) } h.update(&b[..n]); }
+}
+fn read_chunk(f: &std::fs::File, size: u64, i: u32) -> R2<Vec<u8>> {
+    use std::os::windows::fs::FileExt;
+    let mut b = vec![0; files::chunk_len(size, i) as usize];
+    let mut n = 0;
+    while n < b.len() { let k = f.seek_read(&mut b[n..], i as u64 * files::CHUNK + n as u64).map_err(|_| "IO_ERROR")?; if k == 0 { return Err("IO_ERROR".into()) } n += k; }
+    Ok(b)
+}
+async fn upload_one(ch: &mut Chan, u: &Upload) -> R2<Option<String>> {
+    let e = |_: webrtc::error::Error| "NOT_CONNECTED".to_string();
+    let fid = proto::uuid_str(&u.fid);
+    ch.listen(&fid);
+    let f = std::fs::File::open(&u.path).map_err(|_| "IO_ERROR")?;
+    let size = f.metadata().map_err(|_| "IO_ERROR")?.len();
+    ch.send(if u.resume { json!({"type":"file_resume","file_id":fid}) } else { u.init.clone() }, true).await?;
+    let mut ok = ch.text().await?;
+    let saved = |v: &Value| v["path"].as_str().map(str::to_owned);
+    if ok["type"] == "file_complete" { return Ok(saved(&ok)) }
+    let mut done = 0u64;
+    loop {
+        for r in ok["missing"]["ranges"].as_array().ok_or("INVALID_MESSAGE")? {
+            let (a, b) = (r[0].as_u64().ok_or("INVALID_MESSAGE")? as u32, r[1].as_u64().ok_or("INVALID_MESSAGE")? as u32);
+            for i in a..b {
+                let c = read_chunk(&f, size, i)?;
+                for fr in files::zfrags(u.fid, i, &c, u.zstd) {
+                    // §7: pausa enquanto o buffer passa de 128 KiB (mesmo limite do teste de vazão no loopback).
+                    while ch.fc.outstanding_bytes().await.map_err(e)? > (128 << 10) { tokio::time::sleep(Duration::from_millis(2)).await; }
+                    ch.fc.send(fr[..].into()).await.map_err(e)?;
+                }
+                done += c.len() as u64;
+                if !(u.prog)(done, size) { let _ = ch.send(json!({"type":"file_cancel","file_id":fid}), true).await; return Err("CANCELED".into()) }
+            }
+        }
+        // Mais de 1024 intervalos faltando: o resto vem pelo cursor (§2.4).
+        let Some(c) = ok["missing"]["next_cursor"].as_str().map(str::to_owned) else { break };
+        ch.send(json!({"type":"file_resume","file_id":fid,"cursor":c}), true).await?;
+        ok = ch.text().await?;
+    }
+    let (mut idle, mut extracting) = (Instant::now(), false);
+    loop {
+        let Some(r) = ch.raw_within(Duration::from_millis(200)).await else {
+            if !(u.prog)(done, size) { let _ = ch.send(json!({"type":"file_cancel","file_id":fid}), true).await; return Err("CANCELED".into()) }
+            // ponytail: 1 h de teto durante extração; 60 s fora dela.
+            if idle.elapsed() >= Duration::from_secs(if extracting { 3600 } else { 60 }) { return Err("EXPIRED".into()) }
+            continue
+        };
+        let (s, b) = r?;
+        idle = Instant::now();
+        if !s { continue }
+        let v: Value = serde_json::from_slice(&b).map_err(|_| "INVALID_MESSAGE".to_string())?;
+        if v["type"] == "error" { return Err(v["code"].as_str().unwrap_or("INVALID_MESSAGE").into()) }
+        if v["type"] == "file_extracting" { extracting = true; if let Some(f) = &u.on_extract { f(); } }
+        else if v["type"] == "file_complete" { return Ok(saved(&v)) }
+    }
+}
+/// Baixa em janelas de até 32 chunks (`get_pending` do host), grava cada chunk conferido no seu offset e confirma com `file_ack`.
+/// Retomada: aproveita os chunks inteiros já em `dst`; o SHA do arquivo inteiro no fim pega parcial alterado.
+async fn download_one(ch: &mut Chan, d: &Download) -> R2<()> {
+    use std::os::windows::fs::FileExt;
+    let fid = proto::uuid_str(&Client::new_fid()?);
+    ch.listen(&fid);
+    let mut init = json!({"type":"file_download_init","file_id":fid,"path":d.path});
+    if d.zstd { init["encoding"] = "zstd".into(); }
+    ch.send(init, true).await?;
+    let ok = ch.text().await?;
+    let size: u64 = ok["size_bytes"].as_str().and_then(|s| s.parse().ok()).ok_or("INVALID_MESSAGE")?;
+    let (total, sha) = (files::total_chunks(size) as u32, ok["sha256"].as_str().ok_or("INVALID_MESSAGE")?.to_owned());
+    let f = std::fs::OpenOptions::new().create(true).write(true).read(true).truncate(false).open(&d.dst).map_err(|_| "IO_ERROR")?;
+    let have = (f.metadata().map_err(|_| "IO_ERROR")?.len() / files::CHUNK).min(total as u64) as u32;
+    f.set_len(have as u64 * files::CHUNK).map_err(|_| "IO_ERROR")?;
+    let mut a = have;
+    while a < total {
+        let b = (a + 32).min(total);
+        ch.send(json!({"type":"file_get","file_id":fid,"ranges":[[a,b]]}), true).await?;
+        let mut part: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut left = b - a;
+        while left > 0 {
+            let (s, m) = ch.raw().await?;
+            if s {
+                let v: Value = serde_json::from_slice(&m).map_err(|_| "INVALID_MESSAGE".to_string())?;
+                if v["type"] == "error" { return Err(v["code"].as_str().unwrap_or("INVALID_MESSAGE").to_owned()) }
+                continue
+            }
+            let fr = files::parse_frag(&m).map_err(|_| "INVALID_MESSAGE")?;
+            let want = files::chunk_len(size, fr.index.min(total.saturating_sub(1)));
+            if !(a..b).contains(&fr.index) || fr.chunk_len != want && !(d.zstd && fr.chunk_len < want) { return Err("INVALID_MESSAGE".into()) }
+            let c = part.entry(fr.index).or_default();
+            if c.len() != fr.offset as usize { continue }
+            c.extend_from_slice(&fr.data);
+            if c.len() < fr.chunk_len as usize { continue }
+            let c = files::unz(std::mem::take(c), want);
+            if files::sha(&c) != fr.sha { return Err("INTEGRITY".into()) }
+            f.seek_write(&c, fr.index as u64 * files::CHUNK).map_err(|_| "IO_ERROR")?;
+            part.remove(&fr.index);
+            left -= 1;
+        }
+        ch.send(json!({"type":"file_ack","file_id":fid,"ranges":[[a,b]]}), false).await?;
+        a = b;
+        if !(d.prog)((a as u64 * files::CHUNK).min(size), size) { let _ = ch.send(json!({"type":"file_cancel","file_id":fid}), true).await; return Err("CANCELED".into()) }
+    }
+    f.sync_all().map_err(|_| "IO_ERROR")?;
+    let got = hash_read(&mut std::fs::File::open(&d.dst).map_err(|_| "IO_ERROR")?).map_err(|_| "IO_ERROR")?;
+    ch.send(json!({"type":"file_complete","file_id":fid}), false).await?;
+    if files::hex(&got) != sha { return Err("SHA_MISMATCH".into()) }
+    Ok(())
 }
 impl From<webrtc::error::Error> for Stop { fn from(_: webrtc::error::Error) -> Self { Stop::Net } }
 impl From<tokio_tungstenite::tungstenite::Error> for Stop { fn from(_: tokio_tungstenite::tungstenite::Error) -> Self { Stop::Net } }
@@ -695,6 +868,66 @@ mod tests {
         c.upload(&src, dst.to_str(), None, None).unwrap();
         assert!(std::fs::read(dst.join("src.bin")).unwrap() == data);
         assert_eq!(c.upload(&src, dst.to_str(), None, None).unwrap_err(), "ALREADY_EXISTS");
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// zstd ponta a ponta: host anuncia a cap; upload e download comprimidos chegam idênticos (SHA do original).
+    #[test]
+    fn remote_zstd_up_down() {
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        crate::tests::fdir();
+        let (h, dir) = host("zstd");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let otk = h.issue_otk(Instant::now()).unwrap();
+        let (on, rx) = events();
+        let c = Client::remote_with(SigningKey::from_bytes(&[35; 32]), RemotePin { host_pk: h.pk(), room: ROOM.into(), server }, Some(otk), on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        assert!(c.caps().iter().any(|x| x == "zstd"));
+        let (src, dst) = (dir.join("z.txt"), dir.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let data = b"linha compressivel ".repeat(20_000);
+        std::fs::write(&src, &data).unwrap();
+        let up = c.upload_stream(&Client::new_fid().unwrap(), false, true, &src, dst.to_str(), None, None, Arc::new(|_, _| true), None).unwrap();
+        assert!(std::fs::read(dst.join("z.txt")).unwrap() == data);
+        let back = dir.join("back.part");
+        c.download(up.as_deref().unwrap_or(dst.join("z.txt").to_str().unwrap()), &back, true, Arc::new(|_, _| true)).unwrap();
+        assert!(std::fs::read(&back).unwrap() == data);
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Sem cap `zstd`: host anuncia capacidades sem `zstd`; cliente envia e recebe bruto (sem compressão) ponta a ponta.
+    #[test]
+    fn remote_raw_without_zstd_cap() {
+        use std::sync::atomic::Ordering::Relaxed;
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { crate::extras::NO_ZSTD_CAP.store(false, Relaxed); } }
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        crate::extras::NO_ZSTD_CAP.store(true, Relaxed);
+        let _reset = Reset;
+        crate::tests::fdir();
+        let (h, dir) = host("nozstd");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let otk = h.issue_otk(Instant::now()).unwrap();
+        let (on, rx) = events();
+        let c = Client::remote_with(SigningKey::from_bytes(&[36; 32]), RemotePin { host_pk: h.pk(), room: ROOM.into(), server }, Some(otk), on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        let z = c.caps().iter().any(|x| x == "zstd");
+        assert!(!z);
+        let (src, dst) = (dir.join("raw.txt"), dir.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let data = b"linha compressivel ".repeat(20_000);
+        std::fs::write(&src, &data).unwrap();
+        let up = c.upload_stream(&Client::new_fid().unwrap(), false, z, &src, dst.to_str(), None, None, Arc::new(|_, _| true), None).unwrap();
+        assert!(std::fs::read(dst.join("raw.txt")).unwrap() == data);
+        let back = dir.join("back.part");
+        c.download(up.as_deref().unwrap_or(dst.join("raw.txt").to_str().unwrap()), &back, z, Arc::new(|_, _| true)).unwrap();
+        assert!(std::fs::read(&back).unwrap() == data);
         drop(c);
         drop(rt);
         let _ = std::fs::remove_dir_all(dir);

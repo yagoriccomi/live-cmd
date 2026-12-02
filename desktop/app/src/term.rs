@@ -471,21 +471,6 @@ pub fn term_export_file(app: AppHandle, conn: String, session_id: String, path: 
     std::fs::write(path, text.unwrap_or_else(|| term_export(app, conn, session_id))).map_err(|_| "IO_ERROR".into())
 }
 
-/// Envia arquivo deste PC ao host remoto `conn`, em `target_dir` (pasta atual da sessão) ou na pasta padrão do host.
-#[tauri::command(async)]
-/// Aba SSH (`ssh` = destino): vai para `<cwd>/archives` ou `~/Downloads/archives` no servidor; devolve o caminho remoto.
-pub fn term_upload(app: AppHandle, conn: String, path: String, session_id: Option<String>, ssh: Option<Value>, cwd: Option<String>) -> Result<Option<String>, String> {
-    if let Some(t) = ssh {
-        let srv = crate::ssh::server_for(&app, &t)?;
-        let p = std::path::Path::new(&path);
-        let data = std::fs::read(p).map_err(|_| "IO_ERROR")?;
-        let name = p.file_name().ok_or("INVALID_MESSAGE")?.to_string_lossy();
-        return crate::ssh::put(&srv, cwd.as_deref(), "archives", "Downloads/archives", &name, data).map(Some);
-    }
-    if conn == LOCAL { return Err("INVALID_MESSAGE".into()); }
-    client(&app, &conn)?.upload(std::path::Path::new(&path), None, session_id.as_deref(), Some("file"))
-}
-
 /// "Limpar": apaga tela e histórico da aba (vale também em cmd, que ignora Ctrl+L).
 #[tauri::command]
 pub fn term_clear(app: AppHandle, conn: String, session_id: String) {

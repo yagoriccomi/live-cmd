@@ -42,8 +42,13 @@ pub fn encode_frag(f: &Frag) -> Vec<u8> {
 }
 
 /// Fragmenta um chunk inteiro (remetente no download).
-pub fn frags(file_id: Fid, index: u32, chunk: &[u8]) -> Vec<Vec<u8>> {
+pub fn frags(file_id: Fid, index: u32, chunk: &[u8]) -> Vec<Vec<u8>> { zfrags(file_id, index, chunk, false) }
+/// `encoding: "zstd"`: o payload vai comprimido só quando fica menor; `chunk_len` = bytes no fio, SHA = do chunk original.
+/// Quem recebe sabe que veio comprimido porque `chunk_len` < tamanho esperado do chunk.
+pub fn zfrags(file_id: Fid, index: u32, chunk: &[u8], z: bool) -> Vec<Vec<u8>> {
     let sha = sha(chunk);
+    let c = if z { zstd::bulk::compress(chunk, 3).ok().filter(|c| !c.is_empty() && c.len() < chunk.len()) } else { None };
+    let chunk = c.as_deref().unwrap_or(chunk);
     chunk.chunks(FRAG).enumerate().map(|(i, d)| encode_frag(&Frag { file_id, index, offset: (i * FRAG) as u32, chunk_len: chunk.len() as u32, sha, data: d.to_vec() })).collect()
 }
 
@@ -51,6 +56,11 @@ pub fn sha(b: &[u8]) -> [u8; 32] { use sha2::Digest; sha2::Sha256::digest(b).int
 pub fn total_chunks(size: u64) -> u64 { size.div_ceil(CHUNK) }
 /// Tamanho exato do chunk `i` (§3).
 pub fn chunk_len(size: u64, i: u32) -> u32 { (size - i as u64 * CHUNK).min(CHUNK) as u32 }
+/// Chunk recebido de volta ao original: `data` menor que `want` só se veio em zstd; erro vira vazio (o SHA reprova).
+pub fn unz(data: Vec<u8>, want: u32) -> Vec<u8> {
+    if data.len() >= want as usize { return data; }
+    zstd::bulk::decompress(&data, want as usize).unwrap_or_default()
+}
 pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     if s.len() != 2 * N || !s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
@@ -119,9 +129,11 @@ fn entries(v: Option<&Value>) -> R<Vec<E>> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Req {
     FsList { path: Option<String>, session_id: Option<Fid>, cursor: Option<String> },
+    /// Cria uma pasta (cap `fs_mkdir`); a pasta-mãe tem de existir.
+    FsMkdir { path: String },
     /// `batch` = (`batch_id`, `rel_path`) no lugar de `filename`/`target_dir` (D13).
-    UploadInit { file_id: Fid, session_id: Option<Fid>, filename: String, target_dir: Option<String>, size: u64, overwrite: bool, sha256: [u8; 32], batch: Option<(Fid, String)>, kind: Option<&'static str> },
-    DownloadInit { file_id: Fid, path: String, batch: Option<(Fid, String)> },
+    UploadInit { file_id: Fid, session_id: Option<Fid>, filename: String, target_dir: Option<String>, size: u64, overwrite: bool, sha256: [u8; 32], batch: Option<(Fid, String)>, kind: Option<&'static str>, zstd: bool },
+    DownloadInit { file_id: Fid, path: String, batch: Option<(Fid, String)>, zstd: bool },
     Get { file_id: Fid, ranges: Vec<(u32, u32)> },
     Resume { file_id: Fid, cursor: Option<String> },
     Cancel(Fid),
@@ -166,6 +178,8 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
     let id = |k: &str| uuid_v4_lower(s(k)?).ok_or(InvalidMessage);
     let opt_id = |k: &str| match o.get(k) { None | Some(Value::Null) => Ok(None), Some(_) => id(k).map(Some) };
     let opt_s = |k: &str| match o.get(k) { None | Some(Value::Null) => Ok(None), Some(_) => s(k).map(|x| Some(x.to_owned())) };
+    // `encoding`: só "zstd" (cap `zstd`); host antigo rejeita o campo, por isso o cliente só manda com a cap.
+    let zstd = || match opt_s("encoding")?.as_deref() { None => Ok(false), Some("zstd") => Ok(true), _ => Err(InvalidMessage) };
     let cursor = || opt_s("cursor").and_then(|c| if c.as_ref().is_some_and(|c| c.is_empty() || c.len() > 64) { Err(InvalidMessage) } else { Ok(c) });
     let rid = o.get("request_id").map(|v| v.as_str().filter(|r| uuid_v4_lower(r).is_some()).map(str::to_owned).ok_or(InvalidMessage)).transpose()?;
     let req = match s("type")? {
@@ -181,10 +195,17 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
             if path.as_deref().is_some_and(|p| !valid_path(p)) { return Err(InvalidMessage); }
             Req::FsList { path, session_id: opt_id("session_id")?, cursor: cursor()? }
         }
+        "fs_mkdir" => {
+            fields(&["path"], &[])?;
+            let path = s("path")?.to_owned();
+            let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !valid_path(&path) || !valid_filename(name) { return Err(InvalidMessage); }
+            Req::FsMkdir { path }
+        }
         "file_upload_init" => {
             let batch = o.contains_key("batch_id");
             if batch { fields(&["file_id", "batch_id", "rel_path", "size_bytes", "chunk_size", "total_chunks", "sha256"], &["session_id"])?; }
-            else { fields(&["file_id", "session_id", "filename", "target_dir", "size_bytes", "chunk_size", "total_chunks", "sha256", "overwrite"], &["kind"])?; }
+            else { fields(&["file_id", "session_id", "filename", "target_dir", "size_bytes", "chunk_size", "total_chunks", "sha256", "overwrite"], &["kind", "encoding"])?; }
             let size = parse_u64(&o["size_bytes"])?;
             let batch = if batch { Some((id("batch_id")?, s("rel_path")?.to_owned())) } else { None };
             let filename = match &batch { Some((_, r)) => r.rsplit('/').next().unwrap_or("").to_owned(), None => s("filename")?.to_owned() };
@@ -194,20 +215,20 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
             if !ok { return Err(InvalidMessage); }
             let overwrite = if batch.is_some() { false } else { o["overwrite"].as_bool().ok_or(InvalidMessage)? };
             // `kind`: o host escolhe a subpasta (print/arquivo); só os dois valores fixos, nada vira caminho.
-            let kind = match opt_s("kind")?.as_deref() { None => None, Some("print") => Some("print"), Some("file") => Some("file"), _ => return Err(InvalidMessage) };
-            Req::UploadInit { file_id: id("file_id")?, session_id: opt_id("session_id")?, filename, target_dir, size, overwrite, sha256: unhex(s("sha256")?).ok_or(InvalidMessage)?, batch, kind }
+            let kind = match opt_s("kind")?.as_deref() { None => None, Some("print") => Some("print"), Some("file") => Some("file"), Some("folder_zip") => Some("folder_zip"), _ => return Err(InvalidMessage) };
+            Req::UploadInit { file_id: id("file_id")?, session_id: opt_id("session_id")?, filename, target_dir, size, overwrite, sha256: unhex(s("sha256")?).ok_or(InvalidMessage)?, batch, kind, zstd: zstd()? }
         }
         "file_download_init" if o.contains_key("batch_id") => {
             fields(&["file_id", "batch_id", "rel_path"], &[])?;
             let rel = s("rel_path")?.to_owned();
             if !rel_ok(&rel) { return Err(InvalidMessage); }
-            Req::DownloadInit { file_id: id("file_id")?, path: String::new(), batch: Some((id("batch_id")?, rel)) }
+            Req::DownloadInit { file_id: id("file_id")?, path: String::new(), batch: Some((id("batch_id")?, rel)), zstd: false }
         }
         "file_download_init" => {
-            fields(&["file_id", "path"], &[])?;
+            fields(&["file_id", "path"], &["encoding"])?;
             let path = s("path")?.to_owned();
             if !valid_path(&path) { return Err(InvalidMessage); }
-            Req::DownloadInit { file_id: id("file_id")?, path, batch: None }
+            Req::DownloadInit { file_id: id("file_id")?, path, batch: None, zstd: zstd()? }
         }
         "batch_complete" if rid.is_none() => { fields(&["batch_id"], &["done", "skipped", "failed"])?; return Ok(Control::BatchComplete(id("batch_id")?)); }
         "batch_upload_init" => {
@@ -251,7 +272,7 @@ pub fn file_error(code: Error, fid: &Fid) -> Value { serde_json::json!({"type":"
 fn obj(v: Value) -> Map<String, Value> { match v { Value::Object(m) => m, _ => Map::new() } }
 
 // ---- Windows ----
-use std::{fs, io::{self, Read, Seek, SeekFrom, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, collections::{BTreeSet, HashMap}};
+use std::{fs, io::{self, Read, Seek, SeekFrom, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, collections::{BTreeSet, HashMap}, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc}};
 use windows::{core::PCWSTR, Win32::{Foundation::HANDLE, Storage::FileSystem::*}};
 
 /// Resolve links e devolve a forma normal (sem `\\?\`), a mesma aceita por `valid_path`.
@@ -327,8 +348,8 @@ impl Default for Limits {
 }
 /// Dependências do disco injetáveis nos testes (N13, A5).
 /// `pre_verify`: chamado com o temporário de rede antes da releitura (N26).
-pub struct Env { pub free: fn(&Path) -> Option<u64>, pub same_volume: fn(&Path, &Path) -> bool, pub fail_io: bool, pub pre_verify: fn(&Path) }
-impl Default for Env { fn default() -> Self { Env { free: disk_free, same_volume, fail_io: false, pre_verify: |_| {} } } }
+pub struct Env { pub free: fn(&Path) -> Option<u64>, pub same_volume: fn(&Path, &Path) -> bool, pub fail_io: bool, pub pre_verify: fn(&Path), pub on_unpack: fn(&Path) }
+impl Default for Env { fn default() -> Self { Env { free: disk_free, same_volume, fail_io: false, pre_verify: |_| {}, on_unpack: |_| {} } } }
 
 pub type Pk = [u8; 32];
 /// Identifica uma PeerConnection autenticada (atribuído por quem chama).
@@ -348,6 +369,10 @@ struct T {
     reasm: Option<(u32, [u8; 32], Vec<u8>)>,
     /// Download: pedidos por `file_get` e enviados sem ACK.
     queue: BTreeSet<u32>, sent: BTreeSet<u32>,
+    /// `encoding: "zstd"` pedido no init.
+    zstd: bool,
+    /// `kind: "folder_zip"` (cap `unzip`): extrai após o SHA e publica a pasta.
+    unzip: bool,
 }
 impl T {
     fn has(&self, i: u32) -> bool { self.bitmap[i as usize / 8] >> (i % 8) & 1 == 1 }
@@ -355,7 +380,7 @@ impl T {
         json!({"schema_version":1,"file_id":uuid_str(fid),"owner_client_pk":hex(&self.owner),"direction":if self.up {"upload"} else {"download"},
             "filename":self.filename,"path":self.dir.to_str(),"overwrite":self.overwrite,"size_bytes":u64s(self.size),"total_chunks":self.total,
             "sha256":hex(&self.sha),"created_at":u64s(self.created),"last_valid_chunk_at":u64s(self.last),
-            "dir_volume":self.dir_id.0,"dir_index":u64s(self.dir_id.1),"mtime_ms":u64s(self.mtime)})
+            "dir_volume":self.dir_id.0,"dir_index":u64s(self.dir_id.1),"mtime_ms":u64s(self.mtime),"zstd":self.zstd,"unzip":self.unzip})
     }
     /// Download: a versão iniciada mudou (tamanho, mtime ou identidade; §4).
     /// Em rede, com prazo (§8B).
@@ -379,7 +404,7 @@ fn load(p: &Path) -> Option<(Fid, T)> {
     let size = u("size_bytes")?;
     let mut t = T { owner: unhex(s("owner_client_pk")?)?, up, filename: s("filename")?.into(), dir: s("path")?.into(),
         dir_id: (m.get("dir_volume")?.as_u64()? as u32, u("dir_index")?), overwrite: m.get("overwrite")?.as_bool()?, mtime: u("mtime_ms")?,
-        size, total: total_chunks(size) as u32, sha: unhex(s("sha256")?)?, created: u("created_at")?, last: u("last_valid_chunk_at")?, ..T::default() };
+        size, total: total_chunks(size) as u32, sha: unhex(s("sha256")?)?, created: u("created_at")?, last: u("last_valid_chunk_at")?, zstd: m.get("zstd").and_then(Value::as_bool).unwrap_or(false), unzip: m.get("unzip").and_then(Value::as_bool).unwrap_or(false), ..T::default() };
     if up {
         t.bitmap = fs::read(p.join("bitmap")).ok().filter(|b| b.len() == (t.total as usize).div_ceil(8))?;
         t.done = (0..t.total).filter(|i| t.has(*i)).count() as u32;
@@ -411,7 +436,43 @@ fn copy_beat(a: &mut fs::File, o: &mut fs::File, beat: &dyn Fn() -> bool) -> io:
     let mut b = vec![0; 1 << 20];
     loop { let n = a.read(&mut b)?; if n == 0 { return Ok(()); } o.write_all(&b[..n])?; if !beat() { return Err(gave_up()); } }
 }
-/// Nome livre "nome (n).ext" no host (§8A conflitos).
+fn copy_cancel(r: &mut impl Read, w: &mut impl Write, cancel: &AtomicBool) -> io::Result<()> {
+    let mut b = [0u8; 64 << 10];
+    loop {
+        if cancel.load(Relaxed) { return Err(io::Error::other("CANCELED")); }
+        let n = r.read(&mut b)?;
+        if n == 0 { return Ok(()); }
+        w.write_all(&b[..n])?;
+    }
+}
+/// Extrai numa pasta oculta ao lado, recusando entradas fora dela (zip-slip, absoluto, `..`), e só então publica sem sobrescrever.
+fn unpack(zp: &Path, fid: &Fid, cancel: &AtomicBool, on_unpack: fn(&Path)) -> io::Result<PathBuf> {
+    let bad = |e: &str| io::Error::other(e.to_owned());
+    let zb = |e: zip::result::ZipError| io::Error::other(e);
+    let dir = zp.parent().ok_or_else(|| bad("raiz"))?;
+    let name = zp.file_stem().and_then(|n| n.to_str()).ok_or_else(|| bad("nome"))?;
+    let mut a = zip::ZipArchive::new(fs::File::open(zp)?).map_err(zb)?;
+    if (0..a.len()).any(|i| a.by_index(i).map_or(true, |f| f.enclosed_name().is_none())) { return Err(bad("UNSAFE_PATH")); }
+    let tmp = dir.join(format!(".{name}.{}.lcunz", uuid_str(fid)));
+    let r = (|| {
+        fs::create_dir(&tmp)?;
+        on_unpack(&tmp);
+        for i in 0..a.len() {
+            if cancel.load(Relaxed) { return Err(bad("CANCELED")); }
+            let mut f = a.by_index(i).map_err(zb)?;
+            let p = tmp.join(f.enclosed_name().ok_or_else(|| bad("UNSAFE_PATH"))?);
+            if f.is_dir() { fs::create_dir_all(&p)?; continue }
+            if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
+            copy_cancel(&mut f, &mut create_new(&p)?, cancel)?;
+        }
+        if cancel.load(Relaxed) { return Err(bad("CANCELED")); }
+        let fin = dir.join(if fs::symlink_metadata(dir.join(name)).is_ok() { free_name(dir, name) } else { name.to_owned() });
+        fs::rename(&tmp, &fin)?;
+        Ok(fin)
+    })();
+    if r.is_err() { let _ = fs::remove_dir_all(&tmp); } else { rm(zp); }
+    r
+}
 fn free_name(dir: &Path, name: &str) -> String {
     let (stem, ext) = match name.rfind('.') { Some(i) if i > 0 => (&name[..i], &name[i..]), _ => (name, "") };
     (1..).map(|n| format!("{stem} ({n}){ext}")).find(|c| fs::symlink_metadata(dir.join(c)).is_err()).unwrap()
@@ -530,10 +591,16 @@ fn page<'a>(it: impl Iterator<Item = (usize, Value)> + 'a) -> (Vec<Value>, Value
 fn from(c: Option<String>) -> R<usize> { c.map(|c| c.parse().map_err(|_| InvalidMessage)).transpose().map(Option::unwrap_or_default) }
 fn rel_dir(root: &Path, rel: &str) -> PathBuf { rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c)) }
 
+struct Unz { owner: Pk, conn: Option<ConnId>, cancel: Arc<AtomicBool> }
+
 pub struct Files {
     data_dir: PathBuf, pub lim: Limits, pub env: Env,
     t: HashMap<Fid, T>,
     b: HashMap<Fid, B>,
+    /// Extrações `folder_zip` em andamento fora do laço do canal.
+    unz: HashMap<Fid, Unz>,
+    unz_tx: mpsc::Sender<(Fid, Value)>,
+    unz_rx: mpsc::Receiver<(Fid, Value)>,
     /// Cursor de `fs_list` → (pasta, posição, expira_em).
     cursors: HashMap<String, (Option<PathBuf>, usize, u64)>,
     /// Cancelados/pausados: (conexão, último tráfego); frames em trânsito ignorados por `cancel_grace_ms` (§8).
@@ -543,7 +610,8 @@ impl Files {
     pub fn data_dir(&self) -> &Path { &self.data_dir }
     /// Varre o staging (§5): manifesto ilegível ou versão desconhecida → pasta descartada; temporários órfãos listados removidos.
     pub fn open(data_dir: &Path, lim: Limits, env: Env, now: u64) -> Files {
-        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), cursors: HashMap::new(), gone: HashMap::new() };
+        let (unz_tx, unz_rx) = mpsc::channel();
+        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), unz: HashMap::new(), unz_tx, unz_rx, cursors: HashMap::new(), gone: HashMap::new() };
         let root = data_dir.join("staging");
         let _ = fs::create_dir_all(&root);
         for e in fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -591,12 +659,17 @@ impl Files {
     /// Devolve a resposta (`Null` = sem resposta, `file_get` OK) e os espontâneos seguintes. `Err` = fatal.
     pub fn request(&mut self, conn: ConnId, pk: &Pk, req: Req, cwd: Option<&Path>, now: u64) -> R<(Value, Vec<Value>)> {
         let r = match req {
+            Req::FsMkdir { path } => {
+                let p = PathBuf::from(&path);
+                net(self.lim.net_ms, &p.clone(), move |_| fs::create_dir(&p).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { AlreadyExists } else { io_code(&e) }))?
+                    .map(|_| (json!({"type":"fs_mkdir_ok","path":path}), vec![]))
+            }
             Req::FsList { path, cursor, .. } => self.fs_list(path, cwd, cursor, now).map(|v| (v, vec![])),
             Req::UploadInit { file_id, size, sha256, batch: Some((bid, rel)), .. } => self.batch_file_up(conn, pk, file_id, bid, &rel, size, sha256, now),
-            Req::UploadInit { file_id, filename, target_dir, size, overwrite, sha256, .. } =>
-                self.upload_init(conn, pk, file_id, filename, target_dir.map(PathBuf::from).or(cwd.map(Into::into)), size, overwrite, sha256, now),
+            Req::UploadInit { file_id, filename, target_dir, size, overwrite, sha256, zstd, kind, .. } =>
+                self.upload_init(conn, pk, file_id, filename, target_dir.map(PathBuf::from).or(cwd.map(Into::into)), size, overwrite, sha256, now).map(|v| { if let Some(t) = self.t.get_mut(&file_id) { t.zstd = zstd; t.unzip = kind == Some("folder_zip"); let _ = self.persist(&file_id, &self.t[&file_id]); } v }),
             Req::DownloadInit { file_id, batch: Some((bid, rel)), .. } => self.batch_file_down(conn, pk, file_id, bid, &rel, now).map(|v| (v, vec![])),
-            Req::DownloadInit { file_id, path, .. } => self.download_init(conn, pk, file_id, &path, now).map(|v| (v, vec![])),
+            Req::DownloadInit { file_id, path, zstd, .. } => self.download_init(conn, pk, file_id, &path, now).map(|v| { if let Some(t) = self.t.get_mut(&file_id) { t.zstd = zstd; let _ = self.persist(&file_id, &self.t[&file_id]); } (v, vec![]) }),
             Req::Get { file_id, ranges } => self.get(conn, pk, file_id, &ranges).map(|_| (Value::Null, vec![])),
             // Todos os chunks já gravados (finalização falhou antes: rede fora, prazo, corrida): a retomada finaliza de novo (§8B).
             Req::Resume { file_id, cursor } => self.resume(conn, pk, file_id, cursor, now).map(|v| {
@@ -622,6 +695,10 @@ impl Files {
             },
             Req::Cancel(fid) => match self.t.get(&fid) {
                 Some(t) if t.owner == *pk => { self.delete(&fid, now); Ok((json!({"type":"file_cancel_ok","file_id":uuid_str(&fid)}), vec![])) }
+                None if self.unz.get(&fid).is_some_and(|u| u.owner == *pk) => {
+                    if let Some(u) = self.unz.remove(&fid) { u.cancel.store(true, Relaxed); }
+                    Ok((json!({"type":"file_cancel_ok","file_id":uuid_str(&fid)}), vec![]))
+                }
                 _ => Err(NotFound),
             },
         };
@@ -934,6 +1011,23 @@ impl Files {
         Ok((ok, vec![]))
     }
 
+    fn start_unpack(&mut self, fid: Fid, conn: Option<ConnId>, owner: Pk, saved: String) -> Value {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.unz.insert(fid, Unz { owner, conn, cancel: cancel.clone() });
+        let (tx, on) = (self.unz_tx.clone(), self.env.on_unpack);
+        std::thread::spawn(move || {
+            let path = unpack(Path::new(&saved), &fid, &cancel, on).map(|p| p.to_string_lossy().into_owned()).unwrap_or(saved);
+            let _ = tx.send((fid, json!({"type":"file_complete","file_id":uuid_str(&fid),"path":path})));
+        });
+        json!({"type":"file_extracting","file_id":uuid_str(&fid)})
+    }
+    fn finish_ok(&mut self, fid: &Fid, saved: String, now: u64) -> Value {
+        let t = &self.t[fid];
+        let (u, conn, owner) = (t.unzip, t.conn, t.owner);
+        self.delete(fid, now);
+        if u { self.start_unpack(*fid, conn, owner, saved) } else { json!({"type":"file_complete","file_id":uuid_str(fid),"path":saved}) }
+    }
+
     /// §5: hash total, identidade do diretório, temporário (outro volume) e rename sem/com substituição.
     fn finalize(&mut self, fid: &Fid, now: u64) -> Value {
         let (st, fail, same, pre, ms) = (self.staging(fid), self.env.fail_io, self.env.same_volume, self.env.pre_verify, self.lim.net_ms);
@@ -959,7 +1053,7 @@ impl Files {
             t.file = None;
             if is_net(&t.dir) && !fail {
                 match net_put(part.clone(), tmp, fin, t.overwrite, t.sha, pre, ms) {
-                    Ok(()) => { self.delete(fid, now); return json!({"type":"file_complete","file_id":uuid_str(fid),"path":saved}); }
+                    Ok(()) => return self.finish_ok(fid, saved, now),
                     Err(e) => { t.file = fs::OpenOptions::new().read(true).write(true).open(&part).ok(); break 'f e; }
                 }
             }
@@ -972,7 +1066,7 @@ impl Files {
                 Ok(tmp.clone())
             })().and_then(|src| move_file(&src, &fin, t.overwrite));
             match r {
-                Ok(()) => { self.delete(fid, now); return json!({"type":"file_complete","file_id":uuid_str(fid),"path":saved}); }
+                Ok(()) => return self.finish_ok(fid, saved, now),
                 Err(e) => {
                     rm(&tmp);
                     t.file = fs::OpenOptions::new().read(true).write(true).open(&part).ok();
@@ -1049,7 +1143,8 @@ impl Files {
         }
         let window = self.lim.window;
         let t = self.t.get_mut(&f.file_id).filter(|t| t.up && t.conn == Some(conn)).ok_or(InvalidMessage)?;
-        if f.index >= t.total || f.chunk_len != chunk_len(t.size, f.index) { return Err(InvalidMessage); }
+        let want = if f.index < t.total { chunk_len(t.size, f.index) } else { 0 };
+        if f.index >= t.total || f.chunk_len != want && !(t.zstd && f.chunk_len < want) { return Err(InvalidMessage); }
         match &mut t.reasm {
             Some((i, s, buf)) if *i == f.index && *s == f.sha && buf.len() == f.offset as usize => buf.extend(&f.data),
             None if f.offset == 0 && t.pending.len() < window => t.reasm = Some((f.index, f.sha, f.data)),
@@ -1057,7 +1152,7 @@ impl Files {
         }
         if t.reasm.as_ref().is_some_and(|r| r.2.len() < f.chunk_len as usize) { return Ok(vec![]); }
         let (i, s, data) = t.reasm.take().unwrap();
-        Ok(self.chunk(f.file_id, i, s, data, now))
+        Ok(self.chunk(f.file_id, i, s, unz(data, want), now))
     }
 
     fn chunk(&mut self, fid: Fid, i: u32, s: [u8; 32], data: Vec<u8>, now: u64) -> Vec<Value> {
@@ -1124,7 +1219,7 @@ impl Files {
             _ => Err(IoError),
         };
         match r {
-            Ok(d) => { t.sent.insert(i); t.last = now; Some(Pull::Frames(fid, frags(fid, i, &d))) }
+            Ok(d) => { t.sent.insert(i); t.last = now; Some(Pull::Frames(fid, zfrags(fid, i, &d, t.zstd))) }
             Err(e) => { self.detach(&fid, now); Some(Pull::Ctl(file_error(e, &fid))) }
         }
     }
@@ -1166,6 +1261,13 @@ impl Files {
             now >= last + ttl
         }).map(|(k, _)| *k).collect();
         for bid in old { self.batch_delete(&bid, now); }
+        while let Ok((fid, v)) = self.unz_rx.try_recv() {
+            if let Some(u) = self.unz.remove(&fid) && let Some(c) = u.conn {
+                let ex = self.track(std::slice::from_ref(&v), now);
+                out.push((c, v));
+                out.extend(ex.into_iter().map(|e| (c, e)));
+            }
+        }
         self.cursors.retain(|_, c| c.2 > now);
         let g = self.lim.cancel_grace_ms;
         self.gone.retain(|_, x| now <= x.1 + g);
@@ -1175,6 +1277,7 @@ impl Files {
     pub fn disconnect(&mut self, conn: ConnId, now: u64) {
         let fids: Vec<_> = self.t.iter().filter(|(_, t)| t.conn == Some(conn)).map(|(k, _)| *k).collect();
         for fid in fids { self.detach(&fid, now); }
+        self.unz.retain(|_, u| if u.conn == Some(conn) { u.cancel.store(true, Relaxed); false } else { true });
         self.gone.retain(|_, x| x.0 != conn);
         for b in self.b.values_mut().filter(|b| b.conn == Some(conn)) { b.conn = None; }
     }
@@ -1182,6 +1285,7 @@ impl Files {
     pub fn revoke(&mut self, pk: &Pk, now: u64) {
         let fids: Vec<_> = self.t.iter().filter(|(_, t)| t.owner == *pk).map(|(k, _)| *k).collect();
         for fid in fids { self.delete(&fid, now); }
+        self.unz.retain(|_, u| if u.owner == *pk { u.cancel.store(true, Relaxed); false } else { true });
         let bs: Vec<_> = self.b.iter().filter(|(_, b)| b.owner == *pk).map(|(k, _)| *k).collect();
         for bid in bs { self.batch_delete(&bid, now); }
     }
@@ -1222,6 +1326,172 @@ mod tests {
         let mut out = vec![];
         for b in frags(fid, i, chunk) { out.extend(f.on_frame(1, &b, now)?); }
         Ok(out)
+    }
+    #[test] fn zstd_roundtrip_sha_original() {
+        let d = tmp();
+        let mut f = files(&d);
+        let data: Vec<u8> = b"linha repetida de log
+".iter().copied().cycle().take(3 * 65536 + 7).collect();
+        let fid = new_fid();
+        let mut v = json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"z.log","target_dir":d.0.to_str(),
+            "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(&data)),"overwrite":false});
+        // Sem `encoding`, frame comprimido (chunk_len menor) é recusado.
+        req(&mut f, 1, &PK, v.clone(), NOW);
+        assert_eq!(f.on_frame(1, &zfrags(fid, 0, piece(&data, 0), true)[0], NOW), Err(InvalidMessage));
+        let fid = new_fid();
+        v["file_id"] = uuid_str(&fid).into(); v["filename"] = "z2.log".into(); v["encoding"] = "zstd".into();
+        req(&mut f, 1, &PK, v, NOW);
+        let mut out = vec![];
+        for i in 0..4 {
+            let fr = zfrags(fid, i, piece(&data, i), true);
+            if i < 3 { assert!(parse_frag(&fr[0]).unwrap().chunk_len < chunk_len(data.len() as u64, i), "comprimiu"); }
+            for b in fr { out.extend(f.on_frame(1, &b, NOW).unwrap()); }
+        }
+        out.extend(ticked(&mut f, NOW + 100));
+        assert_eq!(types(&out), ["file_ack", "file_complete"]);
+        assert_eq!(fs::read(d.0.join("z2.log")).unwrap(), data);
+        let fid = new_fid();
+        let ok = req(&mut f, 1, &PK, json!({"type":"file_download_init","file_id":uuid_str(&fid),"path":d.0.join("z2.log").to_str(),"encoding":"zstd"}), NOW).0;
+        assert_eq!(ok["sha256"], json!(hex(&sha(&data))));
+        req(&mut f, 1, &PK, json!({"type":"file_get","file_id":uuid_str(&fid),"ranges":[[0,4]]}), NOW);
+        let mut got = vec![];
+        while let Some(Pull::Frames(_, fr)) = f.pull(1, NOW) {
+            let p: Vec<Frag> = fr.iter().map(|b| parse_frag(b).unwrap()).collect();
+            let c = unz(p.iter().flat_map(|x| x.data.clone()).collect(), chunk_len(data.len() as u64, p[0].index));
+            assert_eq!(sha(&c), p[0].sha);
+            got.extend(c);
+        }
+        assert_eq!(got, data);
+        assert!(parse_control(&ctl(json!({"type":"file_download_init","file_id":uuid_str(&new_fid()),"path":"C:/x","encoding":"gzip"})), CID).is_err());
+    }
+    #[test] fn fs_mkdir_rules() {
+        let d = tmp();
+        let mut f = files(&d);
+        let p = d.0.join("nova");
+        assert_eq!(req(&mut f, 1, &PK, json!({"type":"fs_mkdir","path":p.to_str()}), NOW).0["type"], "fs_mkdir_ok");
+        assert!(p.is_dir());
+        assert_eq!(req(&mut f, 1, &PK, json!({"type":"fs_mkdir","path":p.to_str()}), NOW).0["code"], "ALREADY_EXISTS");
+        assert_eq!(req(&mut f, 1, &PK, json!({"type":"fs_mkdir","path":d.0.join("x/y").to_str()}), NOW).0["code"], "NOT_FOUND");
+        for bad in ["rel/x", "C:/a/CON", "C:/a/fim."] { assert!(parse_control(&ctl(json!({"type":"fs_mkdir","path":bad})), CID).is_err(), "{bad}"); }
+    }
+    /// Origem mudou entre a 1a tentativa e a retomada: os chunks velhos têm SHA de chunk válido, mas o SHA total reprova e nada é publicado.
+    #[test] fn resume_with_changed_block_fails_whole_sha() {
+        let d = tmp();
+        let mut f = files(&d);
+        let old: Vec<u8> = (0..3 * 65536u32).map(|i| i as u8).collect();
+        let mut new = old.clone(); new[70000] ^= 1;
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"m.bin","target_dir":d.0.to_str(),
+            "size_bytes":new.len().to_string(),"chunk_size":65536,"total_chunks":3,"sha256":hex(&sha(&new)),"overwrite":false}), NOW);
+        let last = send_all(&mut f, fid, &old).pop().unwrap();
+        assert_eq!(last["code"], "HASH_MISMATCH");
+        assert!(!d.0.join("m.bin").exists());
+    }
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(io::Cursor::new(vec![]));
+        for (n, b) in entries { w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap(); io::Write::write_all(&mut w, b).unwrap(); }
+        w.finish().unwrap().into_inner()
+    }
+    fn wait_complete(f: &mut Files, now: u64) -> Value {
+        for _ in 0..200 {
+            if let Some(v) = ticked(f, now).into_iter().find(|v| v["type"] == "file_complete") { return v; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("file_complete não chegou");
+    }
+    #[test] fn folder_zip_extracts_without_overwrite_and_rejects_slip() {
+        let d = tmp();
+        let mut f = files(&d);
+        let up = |f: &mut Files, data: &[u8]| {
+            let fid = new_fid();
+            req(f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"pasta.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+                "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(data)),"overwrite":false}), NOW);
+            assert_eq!(send_all(f, fid, data).pop().unwrap()["type"], "file_extracting");
+            wait_complete(f, NOW + 200)
+        };
+        fs::create_dir(d.0.join("pasta")).unwrap();
+        let done = up(&mut f, &zip_of(&[("a.txt", b"um"), ("sub/b.txt", b"dois")]));
+        assert_eq!(done["path"], json!(d.0.join("pasta (1)").to_str()));
+        assert_eq!(fs::read(d.0.join("pasta (1)/sub/b.txt")).unwrap(), b"dois");
+        assert!(fs::read_dir(d.0.join("pasta")).unwrap().next().is_none(), "existente intacta");
+        let done = up(&mut f, &zip_of(&[("ok.txt", b"x"), ("../fora.txt", b"mal")]));
+        assert!(done["path"].as_str().unwrap().ends_with(".zip"), "fica o ZIP");
+        assert!(!d.0.join("fora.txt").exists() && !d.0.join("../fora.txt").exists());
+        assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")), "sem temporário");
+    }
+    #[test] fn folder_zip_extract_does_not_block_channel() {
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        ENTERED.store(false, Relaxed);
+        RELEASE.store(false, Relaxed);
+        let d = tmp();
+        let mut f = files(&d);
+        f.env.on_unpack = |_| {
+            ENTERED.store(true, Relaxed);
+            while !RELEASE.load(Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        };
+        let data = zip_of(&[("a.txt", b"conteudo")]);
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"grande.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+            "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(&data)),"overwrite":false}), NOW);
+        assert_eq!(send_all(&mut f, fid, &data).pop().unwrap()["type"], "file_extracting");
+        for _ in 0..200 { if ENTERED.load(Relaxed) { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(ENTERED.load(Relaxed), "extração iniciou em outra thread");
+        // Enquanto a extração está pausada, o canal responde outro pedido sem bloquear.
+        let (list, _) = req(&mut f, 1, &PK, json!({"type":"fs_list","path":d.0.to_str(),"session_id":null}), NOW + 150);
+        assert_eq!(list["type"], "fs_list_ok");
+        RELEASE.store(true, Relaxed);
+        let done = wait_complete(&mut f, NOW + 200);
+        assert_eq!(done["path"], json!(d.0.join("grande").to_str()));
+        assert_eq!(fs::read(d.0.join("grande/a.txt")).unwrap(), b"conteudo");
+    }
+    #[test] fn folder_zip_failure_and_cancel_keep_zip_and_delete_partial() {
+        let d = tmp();
+        let mut f = files(&d);
+        // 1) Falha no meio da extração (CRC adulterado no 2º arquivo após gravar o 1º): apaga parcial e mantém o ZIP.
+        let mut bad = {
+            let mut w = zip::ZipWriter::new(io::Cursor::new(vec![]));
+            let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            w.start_file("a.txt", opt).unwrap(); io::Write::write_all(&mut w, b"primeiro").unwrap();
+            w.start_file("b.txt", opt).unwrap(); io::Write::write_all(&mut w, b"segundo-arquivo-corrompido").unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        let pos = bad.windows(b"segundo".len()).position(|w| w == b"segundo").unwrap();
+        bad[pos] ^= 0xff;
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"quebrado.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+            "size_bytes":bad.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(bad.len() as u64),"sha256":hex(&sha(&bad)),"overwrite":false}), NOW);
+        assert_eq!(send_all(&mut f, fid, &bad).pop().unwrap()["type"], "file_extracting");
+        let done = wait_complete(&mut f, NOW + 200);
+        assert_eq!(done["path"], json!(d.0.join("quebrado.zip").to_str()));
+        assert_eq!(fs::read(d.0.join("quebrado.zip")).unwrap(), bad);
+        assert!(!d.0.join("quebrado").exists());
+        assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")));
+
+        // 2) Cancelamento durante a extração: apaga parcial e mantém o ZIP.
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        ENTERED.store(false, Relaxed);
+        RELEASE.store(false, Relaxed);
+        f.env.on_unpack = |_| {
+            ENTERED.store(true, Relaxed);
+            while !RELEASE.load(Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        };
+        let ok_zip = zip_of(&[("a.txt", b"ok")]);
+        let fid = new_fid();
+        req(&mut f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(&fid),"session_id":null,"filename":"cancelar.zip","target_dir":d.0.to_str(),"kind":"folder_zip",
+            "size_bytes":ok_zip.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(ok_zip.len() as u64),"sha256":hex(&sha(&ok_zip)),"overwrite":false}), NOW);
+        assert_eq!(send_all(&mut f, fid, &ok_zip).pop().unwrap()["type"], "file_extracting");
+        for _ in 0..200 { if ENTERED.load(Relaxed) { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert_eq!(req(&mut f, 1, &PK, json!({"type":"file_cancel","file_id":uuid_str(&fid)}), NOW + 150).0["type"], "file_cancel_ok");
+        RELEASE.store(true, Relaxed);
+        for _ in 0..100 {
+            if fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(d.0.join("cancelar.zip")).unwrap(), ok_zip);
+        assert!(!d.0.join("cancelar").exists());
+        assert!(fs::read_dir(&d.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".lcunz")));
     }
     fn ticked(f: &mut Files, now: u64) -> Vec<Value> { f.tick(now).into_iter().map(|x| x.1).collect() }
     /// Envia todos os chunks e força o commit por tempo.
