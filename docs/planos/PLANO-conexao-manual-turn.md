@@ -21,5 +21,5 @@
 | # | Fatia | Nível | Estado |
 |---|---|---|---|
 | 1 | TURN configurável (Rust + Configurações) | alto | feito (falta teste de relay real entre PCs) |
-| 2 | Conexão manual por códigos (Rust + UI) | alto | a fazer (helpers de código já no `lib.rs`) |
+| 2 | Conexão manual por códigos (Rust + UI) | alto | feito (ticket 042; falta teste entre PCs) |
 | 3 | v0.2.2: versão, `release.ps1` com gate E2E | — | aguarda dados TURN e autorização |
