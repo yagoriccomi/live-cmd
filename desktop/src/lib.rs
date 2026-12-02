@@ -996,7 +996,11 @@ async fn c3_message(ch: &Arc<dyn DataChannel>, id: &str, host: &Host, l: &mut Li
         Ok(Control::Request { request_id, req }) => (request_id, req),
         Ok(Control::Error { request_id: Some(_), .. }) => return Ok(None),
         Ok(Control::Error { request_id: None, .. }) => return Err("peer fatal error".into()),
-        Err(e) => return Ok(Some(e)),
+        // Tipo desconhecido com envelope válido: NOT_FOUND para o pedido, conexão segue (ticket 040).
+        Err(e) => match proto::unknown_request(t, id) {
+            Some(rid) => { ch.send_text(&proto::encode_control(id, Some(&rid), proto::error(NotFound))).await?; return Ok(None) }
+            None => return Ok(Some(e)),
+        },
     };
     // §7: todo pedido confere a trust store (a releitura do arquivo é o tick de 1 s).
     if let Err(e) = host.check_trusted(&l.pk) { return Ok(Some(e)); }
