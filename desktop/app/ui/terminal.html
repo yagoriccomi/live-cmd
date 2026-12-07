@@ -227,7 +227,7 @@
               <div id="pair-show" hidden>
                 <div class="qr" id="qr-box"><img id="qr" alt="QR Code de pareamento"></div>
                 <p class="muted" id="pair-hint">Abra o live-cmd no celular e leia este código.</p>
-                <p class="muted code-only">Sem câmera? Use Copiar link e abra o link no live-cmd do outro aparelho.</p>
+                <p class="muted code-only">Sem câmera? Use Copiar link e abra o link no live-cmd do outro aparelho. Sem servidor? Depois <button type="button" class="link man-host">conecte sem servidor</button>.</p>
                 <div id="pair-live">
                   <div class="countdown" aria-hidden="true"><i id="bar"></i></div>
                   <p aria-live="off">Expira em <strong id="left">5:00</strong></p>
@@ -247,7 +247,7 @@
                 <div class="qr blank"></div>
                 <div class="alert alert-danger" role="alert"><p>Não foi possível falar com o servidor de sinalização. Confira a internet ou o endereço em Configurações.</p></div>
                 <div class="actions center"><button type="button" data-tab="settings">Abrir Configurações</button><button type="button" data-act="pair">Tentar de novo</button></div>
-                <p class="muted small center">Servidor fora do ar? Um PC já pareado pode <button type="button" class="link" id="man-host">conectar sem servidor</button>.</p>
+                <p class="muted small center">Servidor fora do ar? Um PC já pareado pode <button type="button" class="link man-host" id="man-host">conectar sem servidor</button>.</p>
               </div>
             </div>
           </div>
@@ -393,7 +393,7 @@
     <p class="notice gap">🔒 Este link é uma senha de uso único. Cole só aqui. Ele vale por 5 minutos.</p>
     <p class="muted" role="status" id="add-state"></p>
     <div class="alert alert-danger" role="alert" id="add-err" hidden><p></p></div>
-    <div class="actions"><button type="button" id="add-cancel">Cancelar</button><button type="button" class="btn-primary" id="add-ok">Conectar</button></div>
+    <div class="actions"><button type="button" id="add-cancel">Cancelar</button><button type="button" id="add-manual">Sem servidor</button><button type="button" class="btn-primary" id="add-ok">Conectar</button></div>
   </dialog>
 </div>
 
