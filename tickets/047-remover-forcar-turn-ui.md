@@ -1,6 +1,6 @@
 # 047 — Remover "Forçar TURN" da tela; usar `LIVECMD_FORCE_TURN=1`
 
-**Status:** Pronto para Execução
+**Status:** Fechado (Resolvido)
 **Origem:** decisões 5 e 6 de `answers/2026_12_07 gerenciador-terminais-remoto 027.md`.
 
 ## Escopo
@@ -14,3 +14,7 @@
 
 - Sem a variável, ICE usa todos os candidatos; com `LIVECMD_FORCE_TURN=1`, só relay. Teste unitário cobre os dois.
 - A tela de Configurações não mostra mais a opção. Testes e2e que usavam `turn-force` ajustados.
+
+## Nota de fechamento
+
+Caixa `turn-force` removida da tela, de `app.js` e de `get_turn`/`set_turn`. `TurnSettings` só tem `env_path`; `force_relay` antigo no JSON é ignorado. A política vem de `relay_policy(LIVECMD_FORCE_TURN)` em `desktop/src/lib.rs`, coberta no teste `turn_*`. Nenhum e2e usava `turn-force`.
