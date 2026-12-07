@@ -1,6 +1,6 @@
 # 046 — Primeiro pareamento sem servidor (código manual com OTK)
 
-**Status:** Pronto para Execução
+**Status:** Fechado (Resolvido)
 **Origem:** decisões 3 e 4 de `answers/2026_12_07 gerenciador-terminais-remoto 027.md`. Estende o 042.
 
 ## Escopo
@@ -20,3 +20,7 @@ A conexão manual por códigos `lcm1.` (042) hoje só vale para um host já pare
 - `host_pk` diferente da recebida: recusa antes de aplicar o SDP.
 - Cenário E2E do diálogo "Conectar sem servidor" cobre o primeiro pareamento.
 - `docs/planos/PLANO-conexao-manual-turn.md` e o ticket 042 atualizados com o novo fluxo.
+
+## Nota de fechamento
+
+Resolvido. No diálogo Adicionar PC, o botão "Sem servidor" converte o link de pareamento (OTK + `host_pk`) em convite `lcm1.` (`remote_manual_pair`). O cliente fixa a `host_pk` do link antes do handshake. A OTK vale 300 s e só uma vez, como no QR. Não há confirmação no host nem SAS. O pin é gravado só no `ready`. O código nunca vai para log. O caminho já pareado do 042 não mudou. Testes: `client::manual_first_pairing` (OTK expirada, caminho feliz, reuso recusado) e e2e `089-primeiro-pareamento-manual`.

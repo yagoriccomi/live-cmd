@@ -26,3 +26,5 @@ O PC remoto gera um código de convite. O host cola o convite e devolve um códi
 
 - Testar entre dois PCs reais e atrás de NAT com TURN.
 - Decidir se o pareamento inicial também deve ser possível sem servidor (OTK no convite).
+
+- 046 (fechado): o código manual também serve no primeiro pareamento, com a OTK do QR (300 s, uso único).
