@@ -1,6 +1,7 @@
 # 045 — Pedido malformado de tipo conhecido não derruba a conexão
 
-**Status:** Pronto para Execução
+**Status:** Fechado (Resolvido)
+**Nota:** `proto::bad_request` reconhece envelope válido + tipo conhecido + payload inválido; `lib.rs` responde `error INVALID_MESSAGE` com o `request_id` e mantém a conexão. Envelope inválido segue fatal. Teste: `proto::tests::pedido_malformado_vira_erro_por_pedido`.
 **Origem:** lacuna do 040; decisão 1 de `answers/2026_12_07 gerenciador-terminais-remoto 027.md` (prioritário).
 
 ## Escopo

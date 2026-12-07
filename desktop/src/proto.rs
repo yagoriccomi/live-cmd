@@ -180,6 +180,16 @@ pub fn unknown_request(text: &str, connection_id: &str) -> Option<String> {
     o.get("request_id").and_then(Value::as_str).filter(|r| uuid_v4_lower(r).is_some()).map(str::to_owned)
 }
 
+/// Pedido de `type` conhecido com envelope válido mas payload inválido (já rejeitado por `parse_control`):
+/// devolve o `request_id` para responder `INVALID_MESSAGE` sem derrubar a conexão (ticket 045).
+pub fn bad_request(text: &str, connection_id: &str) -> Option<String> {
+    if text.len() > MAX_MSG { return None; }
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else { return None };
+    if o.get("v").and_then(Value::as_u64) != Some(1) || o.get("connection_id").and_then(Value::as_str) != Some(connection_id) { return None; }
+    if matches!(o.get("type").and_then(Value::as_str), None | Some("error")) || unknown_request(text, connection_id).is_some() { return None; }
+    o.get("request_id").and_then(Value::as_str).filter(|r| uuid_v4_lower(r).is_some()).map(str::to_owned)
+}
+
 pub fn uuid_str(b: &[u8; 16]) -> String {
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
@@ -315,6 +325,22 @@ mod tests {
         assert_eq!(unknown_request(&w(json!({"type":"session_kill"})), CID), None);
         assert_eq!(unknown_request(&novo, "outra"), None);
         assert_eq!(unknown_request(&w(json!({"type":"history_query","request_id":RID,"api":1,"kind":"zsh"})), CID), None);
+    }
+
+    #[test]
+    fn pedido_malformado_vira_erro_por_pedido() {
+        let w = |v: Value| { let mut v = v; v["v"] = 1.into(); v["connection_id"] = CID.into(); v.to_string() };
+        let ruim = w(json!({"type":"session_create","request_id":RID,"profile_id":"p","cols":0,"rows":24}));
+        assert_eq!(parse_control(&ruim, CID).err(), Some(InvalidMessage));
+        assert_eq!(bad_request(&ruim, CID).as_deref(), Some(RID));
+        assert_eq!(bad_request(&w(json!({"type":"session_list","request_id":RID,"x":1})), CID).as_deref(), Some(RID));
+        // Envelope inválido, tipo desconhecido ou `error` do cliente: não é erro por pedido.
+        assert_eq!(bad_request(&w(json!({"type":"session_list","x":1})), CID), None);
+        assert_eq!(bad_request(&ruim, "outra"), None);
+        assert_eq!(bad_request(&ruim.replace("\"v\":1", "\"v\":2"), CID), None);
+        assert_eq!(bad_request("{", CID), None);
+        assert_eq!(bad_request(&w(json!({"type":"session_kill","request_id":RID})), CID), None);
+        assert_eq!(bad_request(&w(json!({"type":"error","request_id":RID,"code":"NOPE"})), CID), None);
     }
 
     #[test]

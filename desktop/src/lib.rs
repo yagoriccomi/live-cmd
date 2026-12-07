@@ -1011,7 +1011,11 @@ async fn c3_message(ch: &Arc<dyn DataChannel>, id: &str, host: &Host, l: &mut Li
         // Tipo desconhecido com envelope válido: NOT_FOUND para o pedido, conexão segue (ticket 040).
         Err(e) => match proto::unknown_request(t, id) {
             Some(rid) => { ch.send_text(&proto::encode_control(id, Some(&rid), proto::error(NotFound))).await?; return Ok(None) }
-            None => return Ok(Some(e)),
+            // Tipo conhecido com payload inválido e envelope válido: INVALID_MESSAGE para o pedido (ticket 045).
+            None => match proto::bad_request(t, id) {
+                Some(rid) => { ch.send_text(&proto::encode_control(id, Some(&rid), proto::error(InvalidMessage))).await?; return Ok(None) }
+                None => return Ok(Some(e)),
+            },
         },
     };
     // §7: todo pedido confere a trust store (a releitura do arquivo é o tick de 1 s).
