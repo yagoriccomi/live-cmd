@@ -1,6 +1,7 @@
 # 044 — Codex sempre sugere `--sandbox danger-full-access`
 
-**Status:** Pronto para Execução
+**Status:** Fechado (Resolvido)
+**Nota:** `aiSugList` em `agents.js` acrescenta `CODEX_FULL_ACCESS` ao Codex quando falta; E2E 074 cobre host novo, antigo e extras (vermelho sem a correção, verde com ela).
 **Origem:** lacuna do T1 (orquestrador, 2026-12-07); decisão 1 de `answers/2026_12_07 gerenciador-terminais-remoto 027.md`.
 
 ## Escopo
