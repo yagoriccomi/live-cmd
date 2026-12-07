@@ -224,18 +224,18 @@ fn set_scrollback(app: State<App>, lines: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// TURN: caminho do `.env` (vazio = `<dados>/turn.env`) e "Forçar TURN". Vale na próxima conexão (lido a cada peer).
+/// TURN: caminho do `.env` (vazio = `<dados>/turn.env`). Vale na próxima conexão (lido a cada peer).
 /// Nunca devolve o conteúdo do `.env`: só se ele existe.
 #[tauri::command]
 fn get_turn(app: State<App>) -> Value {
     let s = live_cmd_echo::turn_settings(&app.data_dir);
     let path = live_cmd_echo::turn_env_path(&app.data_dir, &s);
-    json!({ "env_path": s.env_path, "force_relay": s.force_relay, "effective": path.display().to_string(), "exists": path.is_file() })
+    json!({ "env_path": s.env_path, "effective": path.display().to_string(), "exists": path.is_file() })
 }
 
 #[tauri::command]
-fn set_turn(app: State<App>, env_path: String, force_relay: bool) -> Result<Value, String> {
-    live_cmd_echo::turn_settings_save(&app.data_dir, &live_cmd_echo::TurnSettings { env_path: env_path.trim().to_owned(), force_relay })?;
+fn set_turn(app: State<App>, env_path: String) -> Result<Value, String> {
+    live_cmd_echo::turn_settings_save(&app.data_dir, &live_cmd_echo::TurnSettings { env_path: env_path.trim().to_owned() })?;
     Ok(get_turn(app))
 }
 

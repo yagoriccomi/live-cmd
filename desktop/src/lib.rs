@@ -103,10 +103,11 @@ fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
 }
 fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
-/// Configuração de TURN gravada pelo app em `turn-settings.json` (pasta de dados): caminho do `.env` e "Forçar TURN".
+/// Configuração de TURN gravada pelo app em `turn-settings.json` (pasta de dados): caminho do `.env`.
+/// Campos desconhecidos (ex.: `force_relay` antigo) são ignorados.
 #[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub struct TurnSettings { pub env_path: String, pub force_relay: bool }
+pub struct TurnSettings { pub env_path: String }
 pub fn turn_settings(dir: &Path) -> TurnSettings {
     std::fs::read(dir.join("turn-settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -148,15 +149,17 @@ fn worker_turn(p: &Value) -> Option<RTCIceServer> {
     if urls.is_empty() { return None; }
     Some(RTCIceServer { urls, username: t["username"].as_str()?.to_owned(), credential: t["credential"].as_str()?.to_owned() })
 }
-/// STUN fixo + TURN (`.env` tem prioridade sobre o Worker) + relay quando "Forçar TURN". Sem pasta = só STUN e o Worker.
+/// STUN fixo + TURN (`.env` tem prioridade sobre o Worker) + relay quando `LIVECMD_FORCE_TURN=1`. Sem pasta = só STUN e o Worker.
 fn ice_config(b: RTCConfigurationBuilder, dir: Option<&Path>, now: u64) -> RTCConfigurationBuilder {
     let mut v = vec![RTCIceServer { urls: vec!["stun:stun.cloudflare.com:3478".to_owned(), "stun:stun.l.google.com:19302".to_owned()], ..Default::default() }];
     let s = dir.map(turn_settings).unwrap_or_default();
     let env = dir.and_then(|d| std::fs::read_to_string(turn_env_path(d, &s)).ok()).and_then(|t| turn_from_env(&t, now));
     if let Some(t) = env.or_else(|| WORKER_TURN.lock().unwrap().clone()) { v.push(t); }
-    let b = b.with_ice_servers(v);
-    // ponytail: "Forçar TURN" é temporário (prova do relay entre PCs); remover com o teste no 4G.
-    if s.force_relay { b.with_ice_transport_policy(RTCIceTransportPolicy::Relay) } else { b }
+    b.with_ice_servers(v).with_ice_transport_policy(relay_policy(std::env::var("LIVECMD_FORCE_TURN").ok()))
+}
+/// `LIVECMD_FORCE_TURN=1` = só candidatos relay (teste do TURN); qualquer outro valor = todos.
+fn relay_policy(v: Option<String>) -> RTCIceTransportPolicy {
+    if v.as_deref() == Some("1") { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::Unspecified }
 }
 
 // ---- Conexão manual por códigos (sem servidor de sinalização) ----
@@ -1631,10 +1634,14 @@ TURN_TTL_S=21600
         std::fs::create_dir_all(&dir).unwrap();
         let env_path = dir.join("outro.env");
         std::fs::write(&env_path, env).unwrap();
-        turn_settings_save(&dir, &TurnSettings { env_path: env_path.display().to_string(), force_relay: true }).unwrap();
+        // turn-settings.json antigo com force_relay: lê sem quebrar e ignora o campo.
+        std::fs::write(dir.join("turn-settings.json"), format!(r#"{{"env_path":{:?},"force_relay":true}}"#, env_path.display().to_string())).unwrap();
+        assert_eq!(turn_settings(&dir).env_path, env_path.display().to_string());
         let c = ice_config(RTCConfigurationBuilder::new(), Some(&dir), 1_000).build();
         assert_eq!(c.ice_servers()[1].username, "22600:live-cmd");
-        assert_eq!(c.ice_transport_policy(), RTCIceTransportPolicy::Relay);
+        assert_eq!(relay_policy(None), RTCIceTransportPolicy::Unspecified, "sem LIVECMD_FORCE_TURN: todos os candidatos");
+        assert_eq!(relay_policy(Some("0".into())), RTCIceTransportPolicy::Unspecified);
+        assert_eq!(relay_policy(Some("1".into())), RTCIceTransportPolicy::Relay, "LIVECMD_FORCE_TURN=1: só relay");
         let w = worker_turn(&json!({"turn":{"urls":["turn:w"],"username":"u","credential":"c"}})).unwrap();
         assert_eq!((w.urls, w.username), (vec!["turn:w".to_owned()], "u".to_owned()));
         assert!(worker_turn(&json!({"role":"host"})).is_none());
