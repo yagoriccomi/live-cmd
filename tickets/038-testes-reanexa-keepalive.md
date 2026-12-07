@@ -10,7 +10,9 @@
 
 ## Observação
 
-A checagem dos 75 s só roda no tick do ping (30/60/90 s). Por isso, na prática, o socket mudo cai aos 90 s. O teste aceita qualquer valor acima de 75 s e abaixo de 91 s.
+A checagem dos 75 s só roda no tick do ping (30/60/90 s). Por isso, na prática, o socket mudo cai em cerca de 90 s. O teste aceita qualquer valor acima de 75 s e abaixo de 91 s.
+
+Decisão de 2026-12-07 (`answers/2026_12_07 gerenciador-terminais-remoto 027.md`, item 2): o prazo prometido passa a ser "cerca de 90 s". O código não muda.
 
 ## Critérios de aceite
 

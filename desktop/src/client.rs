@@ -31,7 +31,7 @@ pub fn parse_pair_link(uri: &str, allowlist: &[&str]) -> std::result::Result<(Re
     Ok((RemotePin { host_pk: p.host_pk, room: p.session, server: p.server }, p.otk))
 }
 
-enum Outbound { Ctl(Value), Frame(proto::Frame), Upload(FileJob) }
+enum Outbound { Ctl(Value), Frame(proto::Frame), Upload(FileJob), Answer(String, smpsc::Sender<std::result::Result<(), String>>) }
 /// Progresso (feito, total) em bytes; devolver `false` cancela a transferência.
 pub type Prog = Arc<dyn Fn(u64, u64) -> bool + Send + Sync>;
 type Done<T> = smpsc::Sender<std::result::Result<T, String>>;
@@ -134,6 +134,29 @@ impl Client {
         let s = shared.clone();
         std::thread::Builder::new().name("live-cmd-client".into()).spawn(move || rt.block_on(remote_loop(pin, otk, sk, s, rx))).map_err(|_| "IO_ERROR")?;
         Ok(Client { wire: Wire::Remote(tx), shared })
+    }
+
+    /// Conexão manual por códigos (sem sinalização). `otk`: primeiro pareamento (046), com `pin` vindo do link;
+    /// `None`: host já pareado. Devolve o cliente e o código de convite; a resposta do host entra por [`Client::manual_answer`].
+    pub fn manual(pin: RemotePin, otk: Option<[u8; 32]>, on: impl Fn(ClientEvent) + Send + Sync + 'static) -> std::result::Result<(Client, String), String> {
+        Self::manual_with(stored_key("client-ed25519").map_err(|_| "IO_ERROR")?, pin, otk, on)
+    }
+    fn manual_with(sk: SigningKey, pin: RemotePin, otk: Option<[u8; 32]>, on: impl Fn(ClientEvent) + Send + Sync + 'static) -> std::result::Result<(Client, String), String> {
+        let shared = Arc::new(Shared { on: Box::new(on), pending: Mutex::default(), seq: Mutex::default() });
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (itx, irx) = smpsc::channel();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| "IO_ERROR")?;
+        let s = shared.clone();
+        std::thread::Builder::new().name("live-cmd-manual".into()).spawn(move || rt.block_on(manual_loop(pin, otk, sk, s, rx, itx))).map_err(|_| "IO_ERROR")?;
+        let code = irx.recv_timeout(Duration::from_secs(35)).map_err(|_| "NEGOTIATION_FAILED")??;
+        Ok((Client { wire: Wire::Remote(tx), shared }, code))
+    }
+    /// Código de resposta do host (modo manual). `WRONG_HOST`: a chave não é a do host pareado.
+    pub fn manual_answer(&self, code: &str) -> std::result::Result<(), String> {
+        let Wire::Remote(tx) = &self.wire else { return Err("INVALID_MESSAGE".into()) };
+        let (d, r) = smpsc::channel();
+        tx.send(Outbound::Answer(code.trim().into(), d)).map_err(|_| "NOT_RUNNING")?;
+        r.recv_timeout(REPLY).map_err(|_| "NEGOTIATION_FAILED")?
     }
 
     /// Pedido C3 (`body` com `type` e campos, sem `v`/`connection_id`/`request_id`). Resposta `error` vira `Err(code)`.
@@ -316,6 +339,62 @@ fn signal_url(server: &str) -> String {
     if host == "127.0.0.1" || host == "localhost" { format!("ws://{server}") } else { format!("wss://{server}") }
 }
 
+type WsStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Conexão manual, lado cliente (sem sinalização): offer com a coleta de ICE completa vira o convite `lcm1.`;
+/// a resposta colada só vale se a chave do host for a do pin. Uma tentativa, sem reconexão.
+async fn manual_loop(pin: RemotePin, otk: Option<[u8; 32]>, sk: SigningKey, s: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Outbound>, invite: smpsc::Sender<std::result::Result<String, String>>) {
+    let mut ready = false;
+    let r = manual_once(&pin, otk, &sk, &s, &mut rx, &mut ready, &invite).await;
+    s.pending.lock().unwrap().clear();
+    let code = match r { Ok(()) => return, Err(Stop::Auth(c)) => c, Err(Stop::Net) => "NEGOTIATION_FAILED".into() };
+    let _ = invite.send(Err(code.clone()));
+    (s.on)(ClientEvent::Closed { code: Some(code) });
+}
+async fn manual_once(pin: &RemotePin, otk: Option<[u8; 32]>, sk: &SigningKey, s: &Shared, rx: &mut mpsc::UnboundedReceiver<Outbound>, ready: &mut bool, invite: &smpsc::Sender<std::result::Result<String, String>>) -> std::result::Result<(), Stop> {
+    let id = uuid_v4().map_err(|_| Stop::Net)?;
+    let (cid, rid) = (auth::uuid_bytes(&id).ok_or(Stop::Net)?, auth::uuid_bytes(&pin.room).ok_or(Stop::Net)?);
+    let (cert, local_fp) = certificate()?;
+    let (etx, mut erx) = mpsc::channel(260);
+    let pc = peer(cert).with_handler(Arc::new(Handler { tx: etx, failed: tokio::sync::Notify::new() })).build().await?;
+    let r = async {
+        let dc = pc.create_data_channel("pty-channel", None).await?;
+        let fc = pc.create_data_channel("file-channel", None).await?;
+        let offer = pc.create_offer(None).await?;
+        pc.set_local_description(offer).await?;
+        tokio::time::timeout(Duration::from_secs(30), async { loop { match erx.recv().await {
+            Some(Event::Gathered) => return Ok(()),
+            Some(Event::Failed) | None => return Err(Stop::Net),
+            _ => {}
+        } } }).await.map_err(|_| Stop::Net)??;
+        let sdp = pc.local_description().await.ok_or(Stop::Net)?.sdp;
+        let _ = invite.send(Ok(code_encode(&json!({"v":1,"t":"offer","cid":id,"sdp":sdp}))));
+        let (answer, done) = tokio::time::timeout(MANUAL_WAIT, async { loop { match rx.recv().await {
+            Some(Outbound::Answer(a, d)) => match code_decode(&a, "answer").and_then(|v| {
+                // C2: só a chave já pinada; outra chave é host desconhecido e a conexão não abre.
+                if b64_32(&v["pk"]) != Some(pin.host_pk) { return Err("WRONG_HOST".into()) }
+                Ok(v["sdp"].as_str().unwrap_or_default().to_owned())
+            }) { Ok(sdp) => return Ok((sdp, d)), Err(e) => { let _ = d.send(Err(e)); } },
+            Some(_) => {}
+            None => return Err(Stop::Net),
+        } } }).await.map_err(|_| Stop::Auth("EXPIRED".into()))??;
+        pc.set_remote_description(RTCSessionDescription::answer(answer)?).await?;
+        let _ = done.send(Ok(()));
+        let (mut open, mut fopen) = (false, false);
+        tokio::time::timeout(Duration::from_secs(30), async { loop {
+            tokio::select! {
+                e = erx.recv() => if matches!(e, Some(Event::Failed) | None) { return Err(Stop::Net) },
+                e = dc.poll(), if !open => match e { Some(DataChannelEvent::OnOpen) => open = true, Some(DataChannelEvent::OnClose) | None => return Err(Stop::Net), _ => {} },
+                e = fc.poll(), if !fopen => match e { Some(DataChannelEvent::OnOpen) => fopen = true, Some(DataChannelEvent::OnClose) | None => return Err(Stop::Net), _ => {} },
+            }
+            if open && fopen { return Ok(()) }
+        } }).await.map_err(|_| Stop::Net)??;
+        session(&pc, dc, fc, &mut erx, &id, cid, rid, local_fp, pin, otk, sk, s, rx, ready, None).await
+    }.await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), pc.close()).await;
+    r
+}
+
 /// Falha de uma tentativa: `Auth` encerra (o host recusou); `Net` tenta de novo com backoff.
 enum Stop { Auth(String), Net }
 impl From<Box<dyn std::error::Error + Send + Sync>> for Stop { fn from(_: Box<dyn std::error::Error + Send + Sync>) -> Self { Stop::Net } }
@@ -411,8 +490,17 @@ async fn attempt_once(pin: &RemotePin, otk: Option<[u8; 32]>, sk: &SigningKey, s
                 if open && fopen { return Ok(()) }
             }
         }).await.map_err(|_| Stop::Net)??;
+        session(&pc, dc, fc, &mut erx, &id, cid, rid, local_fp, pin, otk, sk, s, rx, ready, Some(ws)).await
+    }.await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), pc.close()).await;
+    r
+}
+/// Depois dos canais abertos (sala ou manual): C2 com os fingerprints reais e o pin do host, depois C3 até cair.
+/// `ws`: socket da sala, só drenado; `None` no modo manual.
+#[allow(clippy::too_many_arguments)]
+async fn session(pc: &impl PeerConnection, dc: Arc<dyn DataChannel>, fc: Arc<dyn DataChannel>, erx: &mut mpsc::Receiver<Event>, id: &String, cid: [u8; 16], rid: [u8; 16], local_fp: [u8; 32], pin: &RemotePin, otk: Option<[u8; 32]>, sk: &SigningKey, s: &Shared, rx: &mut mpsc::UnboundedReceiver<Outbound>, ready: &mut bool, mut ws: Option<WsStream>) -> std::result::Result<(), Stop> {
         // C2: binding com os fingerprints reais do DTLS; o pin do host decide (pair ou reconnect).
-        let b = Binding { connection_id: cid, room_id: rid, fp_offerer: local_fp, fp_answerer: remote_fingerprint(&pc).await? };
+        let b = Binding { connection_id: cid, room_id: rid, fp_offerer: local_fp, fp_answerer: remote_fingerprint(pc).await? };
         let (mut o, hello) = auth::Offerer::new(otk, sk.clone(), pin.host_pk, b, Instant::now()).map_err(|e| Stop::Auth(e.code().into()))?;
         dc.send_text(&hello.to_json(&id)).await?;
         tokio::time::timeout(auth::AUTH_TIMEOUT, async {
@@ -436,13 +524,13 @@ async fn attempt_once(pin: &RemotePin, otk: Option<[u8; 32]>, sk: &SigningKey, s
         let (utx, urx) = mpsc::unbounded_channel();
         let pump = tokio::spawn(file_pump(fc.clone(), id.clone(), urx));
         // O Worker fecha o WS do cliente aos 300 s (room.ts); depois disso a sessão vive só pelo WebRTC.
-        let mut ws_open = true;
         let r: std::result::Result<(), Stop> = async { loop {
             tokio::select! {
                 o = rx.recv() => match o {
                     None => return Ok(()),
                     Some(Outbound::Ctl(mut v)) => { v["v"] = 1.into(); v["connection_id"] = id.as_str().into(); dc.send_text(&v.to_string()).await?; }
                     Some(Outbound::Upload(u)) => { let _ = utx.send(u); }
+                    Some(Outbound::Answer(_, done)) => { let _ = done.send(Err("ALREADY_CONNECTED".into())); }
                     Some(Outbound::Frame(mut f)) => if attached.contains(&f.session_id) {
                         if matches!(f.op, Op::Input(_)) { f.seq = s.next_seq(f.session_id); }
                         dc.send(proto::encode_frame(&f)[..].into()).await?;
@@ -465,14 +553,11 @@ async fn attempt_once(pin: &RemotePin, otk: Option<[u8; 32]>, sk: &SigningKey, s
                     _ => {}
                 },
                 e = erx.recv() => if matches!(e, Some(Event::Failed) | None) { return Err(Stop::Net) },
-                f = ws.next(), if ws_open => if !matches!(f, Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))) { ws_open = false },
+                f = async { ws.as_mut().unwrap().next().await }, if ws.is_some() => if !matches!(f, Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))) { ws = None },
             }
         } }.await;
         pump.abort();
         r
-    }.await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), pc.close()).await;
-    r
 }
 type R2<T> = std::result::Result<T, String>;
 type Routes = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<(bool, Vec<u8>)>>>>;
@@ -844,6 +929,92 @@ mod tests {
         c.input(&sid, b"echo d5c-remote-ok\r").unwrap();
         wait_output(&rx, &sid, "d5c-remote-ok");
         c.request(json!({"type":"session_close","session_id":sid})).unwrap();
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 046: primeiro pareamento só por códigos `lcm1.` (OTK + host_pk do link); depois reconecta pela sala.
+    /// OTK já usada ou expirada falha e não grava nada em `clients`.
+    #[test]
+    fn manual_first_pairing() {
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        cmd_profile("manual1");
+        let (h, dir) = host("manual1");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let pin = RemotePin { host_pk: h.pk(), room: ROOM.into(), server };
+        let stop = tokio::sync::watch::channel(false);
+        let closed = |rx: &Receiver<ClientEvent>| loop { if let ClientEvent::Closed { code } = rx.recv_timeout(Duration::from_secs(20)).unwrap() { break code } };
+        // OTK expirada.
+        let old = h.issue_otk(Instant::now().checked_sub(auth::OTK_TTL + Duration::from_secs(1)).unwrap()).unwrap();
+        let (on, rx) = events();
+        let (c, invite) = Client::manual_with(SigningKey::from_bytes(&[36; 32]), pin.clone(), Some(old), on).unwrap();
+        c.manual_answer(&crate::manual_answer(h.clone(), ROOM, stop.1.clone(), &invite).unwrap()).unwrap();
+        assert!(closed(&rx).is_some());
+        drop(c);
+        assert!(h.clients().is_empty());
+        // Caminho feliz: pareia sem sala.
+        let otk = h.issue_otk(Instant::now()).unwrap();
+        let sk = SigningKey::from_bytes(&[37; 32]);
+        let (on, rx) = events();
+        let (c, invite) = Client::manual_with(sk.clone(), pin.clone(), Some(otk), on).unwrap();
+        c.manual_answer(&crate::manual_answer(h.clone(), ROOM, stop.1.clone(), &invite).unwrap()).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        drop(c);
+        assert_eq!(h.clients().len(), 1);
+        // OTK já usada: outro aparelho não pareia.
+        let (on, rx) = events();
+        let (c, invite) = Client::manual_with(SigningKey::from_bytes(&[38; 32]), pin.clone(), Some(otk), on).unwrap();
+        c.manual_answer(&crate::manual_answer(h.clone(), ROOM, stop.1.clone(), &invite).unwrap()).unwrap();
+        assert!(closed(&rx).is_some());
+        drop(c);
+        assert_eq!(h.clients().len(), 1);
+        // Reconecta pela sala normal, sem OTK.
+        let (on, rx) = events();
+        let c = Client::remote_with(sk, pin, None, on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        drop(c);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Conexão manual (fatia 2): sem sinalização, só troca de códigos `lcm1.`. Host com outra chave é recusado.
+    #[test]
+    fn manual_codes_connect() {
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        cmd_profile("manual");
+        let (h, dir) = host("manual");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = host_on_loopback(&rt, &h);
+        let sk = SigningKey::from_bytes(&[35; 32]);
+        let pin = RemotePin { host_pk: h.pk(), room: ROOM.into(), server };
+        // Pareia pela sala (OTK); a conexão manual só vale para host já pareado.
+        let (on, rx) = events();
+        let c = Client::remote_with(sk.clone(), pin.clone(), Some(h.issue_otk(Instant::now()).unwrap()), on).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        drop(c);
+        let stop = tokio::sync::watch::channel(false);
+        // Host com outra chave: resposta recusada antes de aplicar o SDP.
+        let (on, _rx) = events();
+        let (c, invite) = Client::manual_with(sk.clone(), pin.clone(), None, on).unwrap();
+        let other = Host::new(SigningKey::from_bytes(&[0x62; 32]));
+        let bad = crate::manual_answer(other, ROOM, stop.1.clone(), &invite).unwrap();
+        assert_eq!(c.manual_answer(&bad).unwrap_err(), "WRONG_HOST");
+        assert_eq!(c.manual_answer("lixo").unwrap_err(), "INVALID_CODE");
+        let answer = crate::manual_answer(h.clone(), ROOM, stop.1.clone(), &invite).unwrap();
+        assert!(answer.starts_with("lcm1."));
+        drop(c);
+        // Caminho feliz com o host certo.
+        let (on, rx) = events();
+        let (c, invite) = Client::manual_with(sk, pin, None, on).unwrap();
+        let answer = crate::manual_answer(h.clone(), ROOM, stop.1.clone(), &invite).unwrap();
+        c.manual_answer(&answer).unwrap();
+        while rx.recv_timeout(Duration::from_secs(20)).unwrap() != ClientEvent::Ready {}
+        let sid = c.request(json!({"type":"session_create","profile_id":"manual","cols":80,"rows":24})).unwrap()["session_id"].as_str().unwrap().to_owned();
+        c.request(json!({"type":"session_attach","session_id":sid,"from_offset":null})).unwrap();
+        c.input(&sid, b"echo manual-ok\r").unwrap();
+        wait_output(&rx, &sid, "manual-ok");
         drop(c);
         drop(rt);
         let _ = std::fs::remove_dir_all(dir);

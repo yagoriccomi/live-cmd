@@ -427,6 +427,48 @@ pub fn remote_connect(app: AppHandle, id: String) -> Result<(), String> {
     connect(&app, &id, r.pin, None)
 }
 
+/// Conexão manual, lado de quem conecta: devolve o código de convite; a guia fica "conectando" até a resposta.
+#[tauri::command(async)]
+pub fn remote_manual(app: AppHandle, id: String) -> Result<String, String> {
+    let r = load(&app.state::<App>().data_dir)?.into_iter().find(|r| r.id == id).ok_or("NOT_FOUND")?;
+    let t = app.state::<Term>();
+    t.remotes.lock().unwrap().remove(&id);
+    let (h, cid) = (app.clone(), id.clone());
+    let (c, code) = Client::manual(r.pin, None, move |e| on_event(&h, &cid, e))?;
+    t.remotes.lock().unwrap().insert(id, Arc::new(c));
+    Ok(code)
+}
+
+/// Primeiro pareamento sem servidor (046): link do QR (OTK + `host_pk`) vira convite `lcm1.`; pin gravado no `ready`.
+#[tauri::command(async)]
+pub fn remote_manual_pair(app: AppHandle, link: String, name: String) -> Result<Value, String> {
+    let allow = allowlist(&app.state::<App>().settings.lock().unwrap().server);
+    let parsed = parse_pair_link(&link, &allow.iter().map(String::as_str).collect::<Vec<_>>());
+    clip::clear_if_text(link.trim());
+    drop(link);
+    let (pin, otk) = parsed?;
+    let id = URL_SAFE_NO_PAD.encode(pin.host_pk);
+    let name = match name.trim() { "" => default_name(&load(&app.state::<App>().data_dir)?), n => n.chars().take(40).collect() };
+    let t = app.state::<Term>();
+    t.remotes.lock().unwrap().remove(&id);
+    t.pending.lock().unwrap().insert(id.clone(), Remote { id: id.clone(), name: name.clone(), pin: pin.clone() });
+    let (h, cid) = (app.clone(), id.clone());
+    let (c, code) = Client::manual(pin, Some(otk), move |e| on_event(&h, &cid, e)).inspect_err(|_| { t.pending.lock().unwrap().remove(&id); })?;
+    t.remotes.lock().unwrap().insert(id.clone(), Arc::new(c));
+    Ok(json!({ "id": id, "name": name, "code": code }))
+}
+
+#[tauri::command(async)]
+pub fn remote_manual_answer(app: AppHandle, id: String, code: String) -> Result<(), String> {
+    client(&app, &id)?.manual_answer(&code)
+}
+
+/// Conexão manual, lado host: cola o convite e devolve o código de resposta.
+#[tauri::command(async)]
+pub fn manual_host_answer(app: AppHandle, invite: String) -> Result<String, String> {
+    app.state::<App>().svc.manual_answer(invite.trim())
+}
+
 #[tauri::command]
 pub fn remote_disconnect(app: AppHandle, id: String) {
     let t = app.state::<Term>();

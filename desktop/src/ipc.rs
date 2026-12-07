@@ -241,6 +241,8 @@ impl ServiceClient {
     }
     pub fn pair(&self) -> std::result::Result<String, String> { self.str("pair", Value::Null) }
     pub fn pair_with(&self, server: &str) -> std::result::Result<String, String> { self.str("pair", json!({"server":server})) }
+    // Valida o convite antes do daemon: código errado não depende do serviço estar no ar.
+    pub fn manual_answer(&self, invite: &str) -> std::result::Result<String, String> { crate::code_decode(invite, "offer")?; self.str("manual_answer", json!({"invite":invite})) }
     pub fn cancel_pair(&self) { let _ = self.rpc("cancel_pair", Value::Null); }
     pub fn devices(&self) -> Vec<Device> { self.rpc("devices", Value::Null).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default() }
     pub fn revoke(&self, client_pk: [u8; 32]) -> std::result::Result<(), String> { self.rpc("revoke", json!({"client_pk":client_pk})).map(|_| ()) }
@@ -308,6 +310,7 @@ impl Daemon for ServiceDaemon {
         };
         Ok(match op {
             "status" => json!(s.status()),
+            "manual_answer" => json!(s.manual_answer(a["invite"].as_str().unwrap_or_default())?),
             "pair" => json!(match a["server"].as_str() { Some(srv) => s.pair_with(srv)?, None => s.pair()? }),
             "cancel_pair" => { s.cancel_pair(); Value::Null }
             "devices" => json!(s.devices()),

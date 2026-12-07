@@ -9,6 +9,10 @@ const LOCAL = "local";
 const MSG = {
   EXPIRED: "Tempo esgotado. Gere um novo link no outro PC e tente de novo.",
   UNAUTHORIZED: "Link inválido ou já usado. Gere um novo no outro PC.",
+  INVALID_CODE: "Código inválido. Copie o código inteiro, começando por lcm1.",
+  WRONG_CODE: "Este código é do outro passo. Confira qual código colar aqui.",
+  WRONG_HOST: "Este código veio de um PC diferente do pareado. Conexão recusada.",
+  EXPIRED: "O código expirou. Comece de novo.",
   REVOKED: "Este PC foi removido pelo outro computador. Pareie novamente.",
   VERSION_UNSUPPORTED: "Versão incompatível. Atualize o live-cmd nos dois computadores.",
   SERVER_NOT_ALLOWED: "Servidor não reconhecido. Atualize o app ou use um link válido.",
@@ -576,9 +580,10 @@ async function refresh(conn) {
   renderSidebar();
   // Ordem/grupos chegam depois: host lento não segura a lista de sessões.
   // `layoutOf` já cria um vazio no primeiro desenho: a marca de "buscado" é separada (senão a ordem salva nunca vinha).
+  // Falha (daemon ainda subindo após reiniciar) não marca: senão badges/ordem somem até reabrir o app.
   if (!layoutFetched.has(conn)) {
     layoutFetched.add(conn);
-    layouts[conn] = await invoke("term_layout_get", { conn }).catch(() => ({})) || {};
+    try { layouts[conn] = await invoke("term_layout_get", { conn }) || {}; } catch { layoutFetched.delete(conn); return; }
     renderSidebar();
   }
 }
@@ -760,6 +765,8 @@ function layoutOf(conn) {
   return L;
 }
 function saveSideOrder(conn) {
+  // Layout ainda não lido do host: gravar agora apagaria badges/ordem salvos.
+  if (!layoutFetched.has(conn)) return banner("Lista ainda carregando; tente de novo.", "err");
   invoke("term_layout_set", { conn, layout: layoutOf(conn) }).catch((e) => banner(msg(e), "err"));
 }
 // Manual vence; senão raiz git; senão pasta atual.
@@ -886,7 +893,7 @@ function renderSidebar() {
     b.onclick = () => st === "ready" ? refresh(id) : connectRemote(id);
     b.oncontextmenu = (e) => {
       e.preventDefault();
-      menu(b, [st === "ready" || st === "connecting" ? ["Desconectar", () => invoke("remote_disconnect", { id })] : ["Conectar", () => connectRemote(id)],
+      menu(b, [st === "ready" || st === "connecting" ? ["Desconectar", () => invoke("remote_disconnect", { id })] : ["Conectar", () => connectRemote(id)], ...(st === "ready" ? [] : [["Conectar sem servidor…", () => openManual(id)]]),
         ["Renomear", () => renamePc(id, name)], ["Cor…", () => colorMenu(b, id)], ["Remover este PC", () => removeRemote(id)]]);
     };
     b.onkeydown = (e) => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); b.oncontextmenu(e); } };
@@ -1078,6 +1085,57 @@ $("add-ok").onclick = async () => {
   }
 };
 $("remote-add").onclick = openAdd;
+// 046: primeiro pareamento sem servidor; o link (OTK) vira convite lcm1.
+$("add-manual").onclick = async () => {
+  if (!$("add-link").value.trim()) return addError("UNAUTHORIZED");
+  addError(null);
+  try {
+    const r = await invoke("remote_manual_pair", { link: $("add-link").value, name: $("add-name").value });
+    $("add-link").value = "";
+    closeAdd();
+    openManual(r.id, r);
+  } catch (e) { addError(e); }
+};
+
+// Conexão manual (fatia 2). Com `id`: este PC convida o remoto pareado; sem: este PC é o host e responde.
+let manId = null, manOpener = null;
+async function openManual(id, first) {
+  manOpener = document.activeElement;
+  manId = id || null;
+  const guest = !!id;
+  $("man-step1").textContent = guest ? `1. Envie o convite para ${first?.name || conns[id].name}. 2. Lá, abra Parear › conectar sem servidor e cole. 3. Cole aqui a resposta.` : "1. Cole o convite do outro PC. 2. Gere a resposta e envie de volta.";
+  $("man-out-l").textContent = guest ? "Convite (envie ao outro PC)" : "Resposta (envie ao outro PC)";
+  $("man-in-l").textContent = guest ? "Resposta do outro PC" : "Convite do outro PC";
+  $("man-ok").textContent = guest ? "Conectar" : "Gerar resposta";
+  $("man-out").value = $("man-in").value = $("man-state").textContent = "";
+  manError(null);
+  $("man-scrim").hidden = false;
+  $("man-in").focus();
+  if (!guest) return;
+  if (first) { $("man-out").value = first.code; return; }
+  $("man-state").textContent = "Gerando convite…";
+  try { $("man-out").value = await invoke("remote_manual", { id }); $("man-state").textContent = ""; } catch (e) { manError(e); }
+}
+function closeManual() { $("man-scrim").hidden = true; manOpener?.focus(); }
+function manError(code) {
+  $("man-err").hidden = !code;
+  $("man-err").querySelector("p").textContent = code ? msg(code) : "";
+}
+$("man-copy").onclick = () => navigator.clipboard.writeText($("man-out").value);
+$("man-cancel").onclick = closeManual;
+trap($("man"), closeManual);
+for (const b of document.querySelectorAll(".man-host")) b.onclick = () => openManual();
+$("man-ok").onclick = async () => {
+  const code = $("man-in").value.trim();
+  if (!code) return manError("INVALID_CODE");
+  manError(null);
+  $("man-ok").disabled = true;
+  try {
+    if (manId) { await invoke("remote_manual_answer", { id: manId, code }); $("man-state").textContent = "Conectando…"; closeManual(); }
+    else { $("man-state").textContent = "Gerando resposta…"; $("man-out").value = await invoke("manual_host_answer", { invite: code }); $("man-state").textContent = "Resposta pronta. Copie e envie ao outro PC."; }
+  } catch (e) { manError(e); $("man-state").textContent = ""; }
+  $("man-ok").disabled = false;
+};
 
 // ---------- Eventos do Rust ----------
 listen("term-screen", ({ payload }) => {

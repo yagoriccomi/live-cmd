@@ -227,7 +227,7 @@
               <div id="pair-show" hidden>
                 <div class="qr" id="qr-box"><img id="qr" alt="QR Code de pareamento"></div>
                 <p class="muted" id="pair-hint">Abra o live-cmd no celular e leia este código.</p>
-                <p class="muted code-only">Sem câmera? Use Copiar link e abra o link no live-cmd do outro aparelho.</p>
+                <p class="muted code-only">Sem câmera? Use Copiar link e abra o link no live-cmd do outro aparelho. Sem servidor? Depois <button type="button" class="link man-host">conecte sem servidor</button>.</p>
                 <div id="pair-live">
                   <div class="countdown" aria-hidden="true"><i id="bar"></i></div>
                   <p aria-live="off">Expira em <strong id="left">5:00</strong></p>
@@ -247,6 +247,7 @@
                 <div class="qr blank"></div>
                 <div class="alert alert-danger" role="alert"><p>Não foi possível falar com o servidor de sinalização. Confira a internet ou o endereço em Configurações.</p></div>
                 <div class="actions center"><button type="button" data-tab="settings">Abrir Configurações</button><button type="button" data-act="pair">Tentar de novo</button></div>
+                <p class="muted small center">Servidor fora do ar? Um PC já pareado pode <button type="button" class="link man-host" id="man-host">conectar sem servidor</button>.</p>
               </div>
             </div>
           </div>
@@ -347,7 +348,6 @@
               <label for="turn-env">Arquivo .env do TURN</label>
               <div class="inline"><input id="turn-env" type="text" spellcheck="false" aria-describedby="turn-help"><button type="button" id="turn-save">Salvar</button></div>
               <p id="turn-help" class="muted small">Vazio usa o padrão. Tem prioridade sobre o TURN do servidor. Vale na próxima conexão.</p>
-              <label class="check"><input id="turn-force" type="checkbox"> Forçar TURN (temporário, para testar o relay)</label>
               <p id="turn-msg" class="ok-text" role="status"></p>
             </fieldset>
             <fieldset id="cfg-shells"><legend>Shells</legend>
@@ -392,7 +392,24 @@
     <p class="notice gap">🔒 Este link é uma senha de uso único. Cole só aqui. Ele vale por 5 minutos.</p>
     <p class="muted" role="status" id="add-state"></p>
     <div class="alert alert-danger" role="alert" id="add-err" hidden><p></p></div>
-    <div class="actions"><button type="button" id="add-cancel">Cancelar</button><button type="button" class="btn-primary" id="add-ok">Conectar</button></div>
+    <div class="actions"><button type="button" id="add-cancel">Cancelar</button><button type="button" id="add-manual">Sem servidor</button><button type="button" class="btn-primary" id="add-ok">Conectar</button></div>
+  </dialog>
+</div>
+
+<!-- Conexão manual (sem servidor), fatia 2: mesmo diálogo nos dois lados. -->
+<div class="dialog-scrim" id="man-scrim" hidden>
+  <dialog open aria-modal="true" aria-labelledby="man-t" id="man">
+    <h3 id="man-t">Conectar sem servidor</h3>
+    <p id="man-step1"></p>
+    <label for="man-out" id="man-out-l"></label>
+    <div class="inline"><textarea class="mono" id="man-out" rows="3" readonly spellcheck="false"></textarea>
+      <button type="button" id="man-copy">Copiar</button></div>
+    <label for="man-in" class="gap" id="man-in-l"></label>
+    <textarea class="mono" id="man-in" rows="3" autocomplete="off" spellcheck="false" aria-describedby="man-err"></textarea>
+    <p class="notice gap">Os códigos não são senha: só abrem a conexão com um PC já pareado. Valem por 5 minutos.</p>
+    <p class="muted" role="status" id="man-state"></p>
+    <div class="alert alert-danger" role="alert" id="man-err" hidden><p></p></div>
+    <div class="actions"><button type="button" id="man-cancel">Fechar</button><button type="button" class="btn-primary" id="man-ok"></button></div>
   </dialog>
 </div>
 

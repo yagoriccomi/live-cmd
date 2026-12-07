@@ -103,10 +103,11 @@ fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
 }
 fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
-/// Configuração de TURN gravada pelo app em `turn-settings.json` (pasta de dados): caminho do `.env` e "Forçar TURN".
+/// Configuração de TURN gravada pelo app em `turn-settings.json` (pasta de dados): caminho do `.env`.
+/// Campos desconhecidos (ex.: `force_relay` antigo) são ignorados.
 #[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub struct TurnSettings { pub env_path: String, pub force_relay: bool }
+pub struct TurnSettings { pub env_path: String }
 pub fn turn_settings(dir: &Path) -> TurnSettings {
     std::fs::read(dir.join("turn-settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -148,27 +149,25 @@ fn worker_turn(p: &Value) -> Option<RTCIceServer> {
     if urls.is_empty() { return None; }
     Some(RTCIceServer { urls, username: t["username"].as_str()?.to_owned(), credential: t["credential"].as_str()?.to_owned() })
 }
-/// STUN fixo + TURN (`.env` tem prioridade sobre o Worker) + relay quando "Forçar TURN". Sem pasta = só STUN e o Worker.
+/// STUN fixo + TURN (`.env` tem prioridade sobre o Worker) + relay quando `LIVECMD_FORCE_TURN=1`. Sem pasta = só STUN e o Worker.
 fn ice_config(b: RTCConfigurationBuilder, dir: Option<&Path>, now: u64) -> RTCConfigurationBuilder {
     let mut v = vec![RTCIceServer { urls: vec!["stun:stun.cloudflare.com:3478".to_owned(), "stun:stun.l.google.com:19302".to_owned()], ..Default::default() }];
     let s = dir.map(turn_settings).unwrap_or_default();
     let env = dir.and_then(|d| std::fs::read_to_string(turn_env_path(d, &s)).ok()).and_then(|t| turn_from_env(&t, now));
     if let Some(t) = env.or_else(|| WORKER_TURN.lock().unwrap().clone()) { v.push(t); }
-    let b = b.with_ice_servers(v);
-    // ponytail: "Forçar TURN" é temporário (prova do relay entre PCs); remover com o teste no 4G.
-    if s.force_relay { b.with_ice_transport_policy(RTCIceTransportPolicy::Relay) } else { b }
+    b.with_ice_servers(v).with_ice_transport_policy(relay_policy(std::env::var("LIVECMD_FORCE_TURN").ok()))
+}
+/// `LIVECMD_FORCE_TURN=1` = só candidatos relay (teste do TURN); qualquer outro valor = todos.
+fn relay_policy(v: Option<String>) -> RTCIceTransportPolicy {
+    if v.as_deref() == Some("1") { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::Unspecified }
 }
 
 // ---- Conexão manual por códigos (sem servidor de sinalização) ----
-// Fatia 2 ainda não usa estes helpers.
-#[allow(dead_code)]
 /// Prazo do lado que espera o outro PC colar o código.
 const MANUAL_WAIT: Duration = Duration::from_secs(300);
 /// Código: `lcm1.` + JSON em base64url sem padding. `t` = `offer` (convite) ou `answer` (resposta).
-#[allow(dead_code)]
 fn code_encode(v: &Value) -> String { format!("lcm1.{}", B64.encode(v.to_string())) }
 /// Espaços e quebras de linha (colado de chat) são ignorados. Código do outro tipo = `WRONG_CODE`.
-#[allow(dead_code)]
 fn code_decode(code: &str, t: &str) -> std::result::Result<Value, String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let b = code.strip_prefix("lcm1.").filter(|b| b.len() <= 65536).ok_or("INVALID_CODE")?;
@@ -177,7 +176,6 @@ fn code_decode(code: &str, t: &str) -> std::result::Result<Value, String> {
     if v["t"] != t { return Err("WRONG_CODE".into()); }
     Ok(v)
 }
-#[allow(dead_code)]
 fn b64_32(v: &Value) -> Option<[u8; 32]> { B64.decode(v.as_str()?).ok()?.try_into().ok() }
 
 // ---- D3c: pty-channel após AUTHENTICATED (C3) ----
@@ -1016,7 +1014,11 @@ async fn c3_message(ch: &Arc<dyn DataChannel>, id: &str, host: &Host, l: &mut Li
         // Tipo desconhecido com envelope válido: NOT_FOUND para o pedido, conexão segue (ticket 040).
         Err(e) => match proto::unknown_request(t, id) {
             Some(rid) => { ch.send_text(&proto::encode_control(id, Some(&rid), proto::error(NotFound))).await?; return Ok(None) }
-            None => return Ok(Some(e)),
+            // Tipo conhecido com payload inválido e envelope válido: INVALID_MESSAGE para o pedido (ticket 045).
+            None => match proto::bad_request(t, id) {
+                Some(rid) => { ch.send_text(&proto::encode_control(id, Some(&rid), proto::error(InvalidMessage))).await?; return Ok(None) }
+                None => return Ok(Some(e)),
+            },
         },
     };
     // §7: todo pedido confere a trust store (a releitura do arquivo é o tick de 1 s).
@@ -1144,13 +1146,13 @@ async fn run(url: &str, room: &str, host: Arc<Host>, link: &Link, mut stop: toki
 /// Uma tentativa (C2 §5): PeerConnection nova para o `connection_id` do cliente. `inbox` traz só os envelopes dela;
 /// `out` vai ao WS de presença. Ao sair, avisa o Worker com `close` para liberar a vaga do cliente.
 async fn attempt(id: String, rid: [u8; 16], host: Arc<Host>, stop: tokio::sync::watch::Receiver<bool>, out: mpsc::UnboundedSender<String>, inbox: mpsc::UnboundedReceiver<String>) -> Result<()> {
-    let result = negotiate(&id, rid, host, stop, &out, inbox).await;
+    let result = negotiate(&id, rid, host, stop, &out, inbox, false).await;
     let reason = if result.is_ok() { "done" } else { "protocol_error" };
     hlog(&format!("tentativa {id}: {}", result.as_ref().err().map_or("fim ok".into(), |e| format!("erro {e}"))));
     let _ = out.send(message("close", json!({"reason":reason}), &id));
     result
 }
-async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sync::watch::Receiver<bool>, out: &mpsc::UnboundedSender<String>, mut inbox: mpsc::UnboundedReceiver<String>) -> Result<()> {
+async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sync::watch::Receiver<bool>, out: &mpsc::UnboundedSender<String>, mut inbox: mpsc::UnboundedReceiver<String>, manual: bool) -> Result<()> {
     let send = |wire: String| out.send(wire).map_err(|_| "websocket closed");
     let cid = auth::uuid_v4_lower(id).ok_or("connection UUID")?;
     let (cert, local_fp) = certificate()?;
@@ -1160,7 +1162,8 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
     let channel_open = tokio::sync::Notify::new();
     let mut stop2 = stop.clone();
     let attempt = async {
-        let deadline = tokio::time::sleep(Duration::from_secs(30)); tokio::pin!(deadline);
+        // Manual: o outro PC ainda precisa colar a resposta, prazo maior.
+        let deadline = tokio::time::sleep(if manual { MANUAL_WAIT } else { Duration::from_secs(30) }); tokio::pin!(deadline);
         let mut offered = false; let mut ended = false; let mut candidates = 0;
         let mut channel: Option<Arc<dyn DataChannel>> = None; let mut opened = false;
         let mut file: Option<Arc<dyn DataChannel>> = None;
@@ -1188,7 +1191,14 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                 _ = handler.failed.notified() => return Err("callback overflow".into()),
                 event = rx.recv() => match event.ok_or("events closed")? {
                     Event::Failed => return Err("connection closed".into()),
+                    // Manual (sem trickle): a resposta sai só com a coleta completa, candidatos dentro do SDP.
+                    Event::Gathered if manual && offered => {
+                        let sdp = pc.local_description().await.ok_or("sdp")?.sdp;
+                        send(message("answer", json!({"sdp":sdp}), id))?;
+                        continue;
+                    }
                     Event::Gathered => continue,
+                    Event::Ice(_) if manual => continue,
                     Event::Connected => { hlog(&format!("tentativa {id}: DTLS conectado")); connected_at.get_or_insert_with(Instant::now); continue }
                     Event::Channel(c) => {
                         let slot = match c.label().await?.as_str() { "pty-channel" => &mut channel, "file-channel" => &mut file, _ => return Err("channel properties".into()) };
@@ -1352,7 +1362,7 @@ async fn negotiate(id: &str, rid: [u8; 16], host: Arc<Host>, mut stop: tokio::sy
                             pc.set_local_description(answer.clone()).await?;
                             let wire = message("answer", json!({"sdp":answer.sdp}), id);
                             if wire.len() > 65536 { return Err("signal limit".into()); }
-                            send(wire)?; offered=true;
+                            if !manual { send(wire)?; } offered=true;
                         }
                         Some("ice") if offered && !ended => {
                             let c = p["candidate"].as_str().ok_or("candidate")?;
@@ -1509,6 +1519,36 @@ impl Service {
         let s = &self.0.server;
         self.pair_with(s.strip_prefix("ws://").or_else(|| s.strip_prefix("wss://")).unwrap_or(s))
     }
+    /// Conexão manual, lado host: recebe o convite (`lcm1.`, `t: offer`) e devolve a resposta (`t: answer`)
+    /// com o SDP completo e a chave pública do host. A conexão segue numa thread própria; a auth C2 é a mesma da sala.
+    pub fn manual_answer(&self, invite: &str) -> std::result::Result<String, String> {
+        manual_answer(self.0.host.clone(), &self.0.room, self.0.stop.subscribe(), invite)
+    }
+}
+/// Lado host da conexão manual (ver [`Service::manual_answer`]).
+fn manual_answer(host: Arc<Host>, room: &str, stop: tokio::sync::watch::Receiver<bool>, invite: &str) -> std::result::Result<String, String> {
+    let v = code_decode(invite, "offer")?;
+    let id = v["cid"].as_str().filter(|c| auth::uuid_v4_lower(c).is_some()).ok_or("INVALID_CODE")?.to_owned();
+    let rid = auth::uuid_bytes(room).ok_or("INVALID_CODE")?;
+    let pk = host.pk();
+    let (in_tx, inbox) = mpsc::unbounded_channel();
+    let _ = in_tx.send(message("offer", json!({"sdp":v["sdp"]}), &id));
+    let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (atx, arx) = std::sync::mpsc::channel();
+    // ponytail: um runtime por conexão manual; juntar ao da presença se virar uso frequente.
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| "IO_ERROR")?;
+    std::thread::Builder::new().name("live-cmd-manual".into()).spawn(move || rt.block_on(async move {
+        let fwd = tokio::spawn(async move { while let Some(w) = out_rx.recv().await { let _ = atx.send(w); } });
+        let r = negotiate(&id, rid, host, stop, &out, inbox, true).await;
+        hlog(&format!("manual {id}: {}", r.as_ref().err().map_or("fim ok".into(), |e| format!("erro {e}"))));
+        drop(in_tx); fwd.abort();
+    })).map_err(|_| "IO_ERROR")?;
+    // A coleta de candidatos leva segundos (STUN/TURN); sem resposta em 30 s a oferta não serve.
+    let m: Value = arx.recv_timeout(Duration::from_secs(30)).ok().and_then(|w| serde_json::from_str(&w).ok()).ok_or("NEGOTIATION_FAILED")?;
+    if m["type"] != "answer" { return Err("NEGOTIATION_FAILED".into()); }
+    Ok(code_encode(&json!({"v":1,"t":"answer","sdp":m["payload"]["sdp"],"pk":B64.encode(pk)})))
+}
+impl Service {
     /// Como [`Service::pair`], com o `server` do QR explícito (`host[:porta]`, C2 §1).
     pub fn pair_with(&self, server: &str) -> std::result::Result<String, String> {
         let otk = self.0.host.issue_otk(Instant::now()).map_err(|e| e.code())?;
@@ -1598,10 +1638,14 @@ TURN_TTL_S=21600
         std::fs::create_dir_all(&dir).unwrap();
         let env_path = dir.join("outro.env");
         std::fs::write(&env_path, env).unwrap();
-        turn_settings_save(&dir, &TurnSettings { env_path: env_path.display().to_string(), force_relay: true }).unwrap();
+        // turn-settings.json antigo com force_relay: lê sem quebrar e ignora o campo.
+        std::fs::write(dir.join("turn-settings.json"), format!(r#"{{"env_path":{:?},"force_relay":true}}"#, env_path.display().to_string())).unwrap();
+        assert_eq!(turn_settings(&dir).env_path, env_path.display().to_string());
         let c = ice_config(RTCConfigurationBuilder::new(), Some(&dir), 1_000).build();
         assert_eq!(c.ice_servers()[1].username, "22600:live-cmd");
-        assert_eq!(c.ice_transport_policy(), RTCIceTransportPolicy::Relay);
+        assert_eq!(relay_policy(None), RTCIceTransportPolicy::Unspecified, "sem LIVECMD_FORCE_TURN: todos os candidatos");
+        assert_eq!(relay_policy(Some("0".into())), RTCIceTransportPolicy::Unspecified);
+        assert_eq!(relay_policy(Some("1".into())), RTCIceTransportPolicy::Relay, "LIVECMD_FORCE_TURN=1: só relay");
         let w = worker_turn(&json!({"turn":{"urls":["turn:w"],"username":"u","credential":"c"}})).unwrap();
         assert_eq!((w.urls, w.username), (vec!["turn:w".to_owned()], "u".to_owned()));
         assert!(worker_turn(&json!({"role":"host"})).is_none());
