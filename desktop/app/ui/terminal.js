@@ -1092,7 +1092,6 @@ $("add-manual").onclick = async () => {
   try {
     const r = await invoke("remote_manual_pair", { link: $("add-link").value, name: $("add-name").value });
     $("add-link").value = "";
-    adding = r.id;
     closeAdd();
     openManual(r.id, r);
   } catch (e) { addError(e); }
