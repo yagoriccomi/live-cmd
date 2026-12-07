@@ -1309,6 +1309,9 @@ for (const s of [$("screen"), $("screen2")]) {
   for (const ev of ["keydown", "blur", "mousedown"]) s.addEventListener(ev, () => { draft = ""; });
 }
 
+// Ctrl+P / Ctrl+Shift+P: o WebView2 abriria a impressão; a tecla segue para o terminal.
+addEventListener("keydown", (e) => { if (e.ctrlKey && !e.altKey && e.code === "KeyP") e.preventDefault(); }, true);
+
 document.addEventListener("keydown", (e) => {
   const k = e.key.length === 1 ? e.key.toUpperCase() : e.key;
   const t = tabs.find((t) => t.key === active);

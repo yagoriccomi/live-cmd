@@ -44,4 +44,21 @@ export default async (h) => {
       send = originalSend;
     }
   `), [true, ["clipboard"]], "colagem do WebView passa uma vez pelo clipboard e não pelo teclado");
+
+  h.eq(await h.js(`
+    const screen = pane(), originalSend = send, calls = [];
+    const press = (el, shiftKey) => {
+      const event = new KeyboardEvent("keydown", { key: shiftKey ? "P" : "p", code: "KeyP", ctrlKey: true, shiftKey, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      send = (text) => calls.push(text);
+      const fora = [press(document.body, true), press(document.body, false)];
+      screen.focus();
+      return [fora, press(screen, true), calls.length > 0];
+    } finally {
+      send = originalSend;
+    }
+  `), [[true, true], true, true], "Ctrl+P e Ctrl+Shift+P não abrem impressão; no terminal a tecla segue para o programa");
 };
