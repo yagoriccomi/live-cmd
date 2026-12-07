@@ -410,6 +410,12 @@ async function agentsForConn(conn) {
     .map(([id, label]) => ({ id, label, command: id === "antigravity" ? "agy" : id, options: [] }));
 }
 window.agentsForConn = agentsForConn;
+// Sugestões de argumentos: `l` é a resposta de agent_args (host novo: { options }; antigo: lista simples).
+// 044: no Codex, a opção sem sandbox (com aviso) sempre aparece, sem duplicar.
+function aiSugList(a, l, cfgOpts) {
+  const s = Array.isArray(l?.options) ? l.options : (cfgOpts.length ? cfgOpts : (Array.isArray(l) ? l : AI_SUG[a] || []).map((value) => ({ value })));
+  return a === "codex" && !s.some((o) => o.value === CODEX_FULL_ACCESS.value) ? [...s, CODEX_FULL_ACCESS] : s;
+}
 async function newAi(conn, dir, agent0) {
   localStorage.removeItem("ai-default"); // resto de versão antiga; o padrão agora é do host
   const [d, list, agentsList] = await Promise.all([
@@ -429,8 +435,7 @@ async function newAi(conn, dir, agent0) {
   const sug = async () => {
     const a = sel.value, l = await invoke("agent_args", { conn, agent: a }).catch(() => null);
     if (a !== sel.value) return;
-    const cfgOpts = agentsList.find((x) => x.id === a)?.options || [];
-    argSug = Array.isArray(l?.options) ? l.options : (cfgOpts.length ? cfgOpts : (Array.isArray(l) ? l : AI_SUG[a] || []).map((value) => ({ value })));
+    argSug = aiSugList(a, l, agentsList.find((x) => x.id === a)?.options || []);
   };
   let argSug = [];
   // Trocar de agente não herda os comandos extras do anterior (flags não valem entre CLIs).

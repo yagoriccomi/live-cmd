@@ -30,4 +30,11 @@ export default async (h) => {
   await h.key("\uE004");
   h.eq(await h.js(`return $('ai-args').value`), "--sandbox danger-full-access ", "Tab insere só o argumento");
   await h.js(`$('ai-cancel').click()`);
+
+  // 044: no Codex, a opção sem sandbox aparece uma vez nos três caminhos (host novo, host antigo, extras configurados).
+  const n = await h.js(`
+    const c = (l, cfg) => aiSugList("codex", l, cfg).filter(o => o.value === CODEX_FULL_ACCESS.value).length;
+    return [c({ options: [{ value: "--search" }] }, []), c({ options: [CODEX_FULL_ACCESS] }, []), c(["--search"], []), c(null, [{ value: "--search" }]), c(null, [])].join(",");
+  `);
+  h.eq(n, "1,1,1,1,1", "Codex sugere --sandbox danger-full-access uma vez em cada caminho");
 };
