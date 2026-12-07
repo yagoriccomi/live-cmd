@@ -580,9 +580,10 @@ async function refresh(conn) {
   renderSidebar();
   // Ordem/grupos chegam depois: host lento não segura a lista de sessões.
   // `layoutOf` já cria um vazio no primeiro desenho: a marca de "buscado" é separada (senão a ordem salva nunca vinha).
+  // Falha (daemon ainda subindo após reiniciar) não marca: senão badges/ordem somem até reabrir o app.
   if (!layoutFetched.has(conn)) {
     layoutFetched.add(conn);
-    layouts[conn] = await invoke("term_layout_get", { conn }).catch(() => ({})) || {};
+    try { layouts[conn] = await invoke("term_layout_get", { conn }) || {}; } catch { layoutFetched.delete(conn); return; }
     renderSidebar();
   }
 }
@@ -764,6 +765,8 @@ function layoutOf(conn) {
   return L;
 }
 function saveSideOrder(conn) {
+  // Layout ainda não lido do host: gravar agora apagaria badges/ordem salvos.
+  if (!layoutFetched.has(conn)) return banner("Lista ainda carregando; tente de novo.", "err");
   invoke("term_layout_set", { conn, layout: layoutOf(conn) }).catch((e) => banner(msg(e), "err"));
 }
 // Manual vence; senão raiz git; senão pasta atual.
