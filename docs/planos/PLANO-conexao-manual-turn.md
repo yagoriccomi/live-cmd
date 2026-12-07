@@ -23,3 +23,7 @@
 | 1 | TURN configurável (Rust + Configurações) | alto | feito (falta teste de relay real entre PCs) |
 | 2 | Conexão manual por códigos (Rust + UI) | alto | feito (ticket 042; falta teste entre PCs) |
 | 3 | v0.2.2: versão, `release.ps1` com gate E2E | — | aguarda dados TURN e autorização |
+
+## 046: primeiro pareamento sem servidor
+
+Feito. O link do QR (OTK + host_pk) vira convite `lcm1.` em Adicionar PC › Sem servidor. Proteção: só validade de 300 s e uso único.
