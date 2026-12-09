@@ -1573,7 +1573,7 @@ function ctxMenu(x, y) {
     sp ? ["Desfazer divisão", action("unsplit"), "", "◫"] : ["Dividir", action("split-new"), "Ctrl+Shift+D", "◫"],
     ["Inverter lados", sp && action("swap"), "", "⇄"],
     "#Guia",
-    ["Renomear", action("rename"), "", "✎"],
+    ["Renomear", action("rename"), "F2 (guia ou card em foco)", "✎"],
     ["Fechar guia", action("close"), "Ctrl+Shift+W", "✕", "danger"],
   ].filter((it) => typeof it === "string" || it.row || it[1]));
 }
