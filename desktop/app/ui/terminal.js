@@ -78,6 +78,8 @@ function draw(key, s = $("screen")) {
     lines.push(line);
   }
   s.replaceChildren(...keep, ...lines);
+  if (!scr.off && s.scrollHeight > s.clientHeight)
+    s.querySelector(".cur")?.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
   const g = s.dataset.drag && drags[key];
   if (g) { const lo = Math.min(g.anchor, g.focus), hi = Math.max(g.anchor, g.focus), off = scr.off || 0;
     lines.forEach((r, i) => { const k = off + lines.length - 1 - i; if (k >= lo && k <= hi) r.classList.add("sel-row"); }); }
@@ -1897,7 +1899,11 @@ ro.observe($("screen2"));
       b.dataset.act = act;
       b.title = label;
       b.setAttribute("aria-label", label);
-      b.onclick = (e) => { e.stopPropagation(); setFocusPane(i, false); fn(); };
+      b.onclick = (e) => {
+        e.stopPropagation();
+        if (act !== "swap") setFocusPane(i, false);
+        fn();
+      };
       h.append(b);
     }
     h.onmousedown = (e) => { if (!e.target.closest("button, input")) { e.preventDefault(); setFocusPane(i); } };
