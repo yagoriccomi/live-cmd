@@ -1,6 +1,6 @@
 # Ticket 023 — Menus de contexto do terminal e do card de sessão
 
-**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Integrado em feat/mobile-basic, falta teste no app · **Bloqueado por:** [017](017-lista-sessoes-grupos.md), [021](021-guias.md)
+**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Fechado (Resolvido) · **Bloqueado por:** [017](017-lista-sessoes-grupos.md), [021](021-guias.md)
 
 ## Contexto
 
@@ -18,3 +18,9 @@ O menu do terminal tem 18 itens soltos, alguns repetidos em Configurações. O d
 
 - Todo item do menu funciona e o atalho exibido é o real.
 - Encerrar sessão fica separado e pede confirmação.
+
+## Evidência no app dev (2026-12-09)
+
+No WebView2, `F2` renomeou a guia ou o card em foco. Com foco no terminal, a tecla seguiu para a sessão sem abrir o editor. O rótulo contextual apareceu inteiro. Cancelar o encerramento preservou a sessão; confirmar removeu o card descartável.
+
+A conferência cobriu divisão com o segundo painel ocupado, grupos, fixação e exportação do buffer e da seleção para arquivos temporários. Após `cd` real, o app enviou ao Explorer exatamente o caminho da sessão. A verificação interceptou a chamada antes de abrir a janela nativa e não acessou a área de transferência pessoal. Correção integrada em `1d28e6e`.
