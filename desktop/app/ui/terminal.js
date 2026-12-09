@@ -211,7 +211,7 @@ function colorMenu(anchor, id) {
 }
 
 // ---------- Item 1/3: renomear inline (Enter salva, Esc cancela) ----------
-function editInline(span, value, save) {
+function editInline(span, value, save, saveUnchanged = false) {
   const inp = el("input", "rename");
   inp.value = value;
   inp.maxLength = 64;
@@ -224,7 +224,7 @@ function editInline(span, value, save) {
     const v = inp.value.trim();
     inp.replaceWith(span);
     if (tabsLater) { tabsLater = false; renderTabs(); renderSidebar(); } // 014: a lista adiada também volta
-    if (ok && v && v !== value) { try { await save(v); } catch (e) { banner(msg(e), "err"); } }
+    if (ok && v && (v !== value || saveUnchanged)) { try { await save(v); } catch (e) { banner(msg(e), "err"); } }
   };
   inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") end(true); else if (e.key === "Escape") end(false); };
   inp.onkeyup = (e) => { e.stopPropagation(); e.preventDefault(); };
@@ -251,7 +251,7 @@ function renameSession(conn, sid, span, label) {
     for (const t of allRecs()) if (t.conn === conn && t.sid === sid) { t.label = v; t.title = titleOf(conn, { label: v }); window.histMeta?.(conn, { session_id: sid, label: v, agent: t.agent }); }
     await refresh(conn);
     renderTabs();
-  });
+  }, !layoutOf(conn).manualNames?.[sid]);
 }
 
 function renamePc(id, span) {

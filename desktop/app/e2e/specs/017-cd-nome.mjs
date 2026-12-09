@@ -25,9 +25,10 @@ export default async (h) => {
   await cd('C:\\Windows');
   await title('Windows');
   await h.js(`${card}.querySelector('.card-t').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`, sid);
-  await h.js(`const i = ${card}.closest('li').querySelector('input.rename'); i.value = 'nome-e2e'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`, sid);
-  await title('nome-e2e');
+  await h.js(`const i = ${card}.closest('li').querySelector('input.rename'); i.value = 'PowerShell'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`, sid);
+  await title('PowerShell');
+  await h.until(`return ${card}?.querySelector('.card-s')?.textContent === arguments[1]`, 15000, sid, 'C:\\Windows');
   await cd('C:\\Windows\\System32');
   await h.until(`return ${card}?.querySelector('.card-s')?.textContent === arguments[1]`, 15000, sid, 'C:\\Windows\\System32');
-  await title('nome-e2e');
+  await title('PowerShell');
 };
