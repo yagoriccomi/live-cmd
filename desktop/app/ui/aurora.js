@@ -82,9 +82,10 @@
   }
   $("nav-term").onclick = () => {
     for (const [p, , x] of PANELS) if (!$(p).hidden) $(x).click();
+    if ($("layout").classList.contains("collapsed")) toggleSide();
     $("screen").focus();
   };
-  // 016: hover só expande o menu (CSS). Clique abre a página sem mexer no menu; clique no ícone já ativo inverte o menu.
+  // Clique no ícone já ativo alterna a lista; hover não altera o estado.
   $("nav-term").closest(".rail").addEventListener("click", (e) => {
     const b = e.target.closest(".rail-btn");
     if (b?.getAttribute("aria-current") === "page") { e.stopImmediatePropagation(); e.preventDefault(); toggleSide(); }
