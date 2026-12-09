@@ -1,6 +1,6 @@
 # Ticket 021 — Guias: estilo, reordenar, dividir e inverter lados
 
-**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Integrado em feat/mobile-basic, falta teste no app · **Bloqueado por:** [014](014-legibilidade-aurora.md)
+**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Fechado (Resolvido) · **Bloqueado por:** [014](014-legibilidade-aurora.md)
 
 ## Contexto
 
@@ -22,3 +22,8 @@ A barra de guias cansa a vista e tem botões de encolher fora de lugar (#21, #22
 
 - Ordem das guias persiste e não altera a lista de terminais (confirmado, #29).
 - Inverter lados mantém foco, proporção e PTYs.
+
+## Evidência no app dev (2026-12-09)
+
+- `probe021.mjs`: após encerrar normalmente e reabrir com o mesmo perfil, a ordem das guias persistiu sem alterar a ordem da lista de terminais.
+- `021-guia-divide.mjs` e `verifica-swap.mjs`: no WebView2, os dois painéis aceitaram digitação em janela estreita a 100% e 125% de zoom. Após arrastar o divisor e inverter os lados, cada terminal manteve sua proporção e seu PTY; a digitação continuou no terminal que tinha foco. Correção integrada em `b37e88c`.
