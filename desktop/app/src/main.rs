@@ -313,6 +313,9 @@ fn build_terminal(app: &AppHandle, url: &str) {
     if let Ok(w) = w { apply_opacity(app, &w); fit_window(&w, true); }
 }
 
+mod window_fit;
+static FIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Encaixa a janela na área útil (sem a barra de tarefas) do monitor onde está o centro dela:
 /// encolhe se não couber e puxa para dentro o que ficou fora da tela. `grow`: ocupa a área útil toda.
 fn fit_window(w: &tauri::WebviewWindow, grow: bool) {
@@ -324,10 +327,7 @@ fn fit_window(w: &tauri::WebviewWindow, grow: bool) {
     let Some(mon) = mon else { return };
     let a = mon.work_area();
     let (ax, ay, aw, ah) = (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32);
-    let (mut ww, mut wh) = (size.width as i32, size.height as i32);
-    if grow { ww = aw; wh = ah; } else { ww = ww.min(aw); wh = wh.min(ah); }
-    let x = pos.x.clamp(ax, ax + aw - ww);
-    let y = pos.y.clamp(ay, ay + ah - wh);
+    let (x, y, ww, wh) = window_fit::fit((pos.x, pos.y, size.width as i32, size.height as i32), (ax, ay, aw, ah), grow);
     if (ww, wh) != (size.width as i32, size.height as i32) {
         // outer_size inclui a borda; set_size é do conteúdo: desconta a diferença.
         let inner = w.inner_size().unwrap_or(size);
@@ -339,13 +339,12 @@ fn fit_window(w: &tauri::WebviewWindow, grow: bool) {
 
 /// `Moved` chega a cada passo do arraste: encaixa só 400 ms depois do último, quando o usuário soltou.
 fn fit_later(w: &tauri::Window) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static GEN: AtomicU64 = AtomicU64::new(0);
-    let g = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    use std::sync::atomic::Ordering;
+    let g = FIT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let app = w.app_handle().clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
-        if GEN.load(Ordering::SeqCst) != g { return; }
+        if FIT_GEN.load(Ordering::SeqCst) != g { return; }
         // Botão do mouse ainda preso: arraste parado no meio, não solta ainda.
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
         if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0 { return fit_later_retry(&app, g); }
@@ -358,7 +357,7 @@ fn fit_later_retry(app: &AppHandle, g: u64) {
         while unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0 {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = g;
+        if !window_fit::retry_current(g, FIT_GEN.load(std::sync::atomic::Ordering::SeqCst)) { return; }
         if let Some(w) = app.get_webview_window("terminal") { fit_window(&w, false); }
     });
 }
