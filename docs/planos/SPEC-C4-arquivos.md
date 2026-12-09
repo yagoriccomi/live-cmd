@@ -87,7 +87,9 @@ O cabeçalho tem 65 bytes. O chunk lógico continua com 64 KiB; no transporte el
 - O transporte nunca assume que 65 536 bytes mais o cabeçalho cabem numa mensagem.
 
 Regras:
-- `chunk_len = 65536`, exceto no último chunk, que tem o tamanho exato do resto (`size − 65536 × (total − 1)`).
+- O comprimento original esperado é 65 536 bytes, exceto no último chunk: `size − 65536 × (total_chunks − 1)`. Se `size` for múltiplo positivo de 65 536, o último também é completo; arquivo vazio não tem chunks.
+- `chunk_len` conta os bytes transmitidos do chunk, antes da fragmentação. Sem `encoding: "zstd"`, deve ser igual ao comprimento original. Com zstd, o emissor só usa o resultado comprimido se não for vazio e for estritamente menor; caso contrário, envia os bytes originais.
+- Após reunir os fragmentos, o receptor usa os bytes diretamente se os comprimentos forem iguais. Só aceita `chunk_len` menor com zstd e, nesse caso, descomprime antes de verificar `chunk_sha256`. O SHA-256 cobre o chunk original, nunca sua representação comprimida.
 - `frag_offset` é múltiplo de 16 384 e menor que `chunk_len`.
 - `payload_len = min(16384, chunk_len − frag_offset)` e precisa ser igual ao tamanho do frame menos 65.
 - Os fragmentos de um chunk chegam em sequência e em ordem, sem fragmento de outro chunk do mesmo `file_id` no meio.
