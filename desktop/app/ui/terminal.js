@@ -1856,7 +1856,7 @@ ro.observe($("screen2"));
 // ---------- Divisor (sash), cabeçalhos dos painéis e arrastar aba para dividir ----------
 (() => {
   const sash = $("sash"), area = $("term-area");
-  const at = (e) => { const r = area.getBoundingClientRect(); return splitLayout().stack ? (e.clientY - r.top) / r.height * 100 : (e.clientX - r.left) / r.width * 100; };
+  const at = (e) => { const r = area.getBoundingClientRect(); return stacked() ? (e.clientY - r.top) / r.height * 100 : (e.clientX - r.left) / r.width * 100; };
   sash.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
