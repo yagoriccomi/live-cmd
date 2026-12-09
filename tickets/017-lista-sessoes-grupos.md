@@ -18,3 +18,9 @@ Não dá para reordenar os terminais e o nome do card mostra o caminho inteiro (
 
 - Reordenar e mover entre grupos persiste após reiniciar o app.
 - `cd` atualiza o nome; renomeado à mão não muda.
+
+## Evidência no app dev (2026-12-09)
+
+- **Critério 1 — passou.** `017-cards-ordem.mjs` (17.816 ms, saída 0): três cards reordenados; ordem conferida após reabrir. Dois cards movidos para grupo manual; associação conferida após nova abertura.
+- **Critério 2 — não aceito.** `017-cd-nome.mjs` (saída 1): após `cd C:\Windows`, a espera pelo título `Windows` expirou em 15 s. O teste não chegou à asserção de nome manual após outro `cd`. O timeout não distingue falha de detecção de pasta, seleção do card ou atualização visual.
+- Ambiente: executáveis debug pré-existentes da árvore principal, sem recompilar; WebView2 e dados temporários por execução, pipe `ticket017-<pid>`, portas de driver 49717/49718, sinalização configurada em loopback 49719. Sem alteração na lateral/split. Ticket aberto.
