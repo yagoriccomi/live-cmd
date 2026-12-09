@@ -10,6 +10,8 @@ Ao escolher "Arquivos…" no menu da sessão ou na barra da janela, abre um expl
 
 ## Critérios de aceite
 
+- Em 640 × 480 e 560 × 360, origem, destino e ações devem ser acessíveis sem rolar a janela inteira na horizontal. No WebView2 da dev 0.2.7, com ambas as pastas carregadas, o documento ocupou 1013 px e a coluna direita começou em x=520. Cópia local e histórico funcionaram.
+
 - O menu da sessão e a barra abrem uma janela própria, que pode ir para outro monitor sem esconder o terminal.
 - Em terminal local, as duas colunas mostram pastas deste PC e permitem copiar entre elas.
 - Em transferências remotas de pastas, o ZIP inclui as subpastas e o destino só aparece como concluído após a verificação e a extração.

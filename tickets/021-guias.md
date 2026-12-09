@@ -8,6 +8,8 @@ A barra de guias cansa a vista e tem botões de encolher fora de lugar (#21, #22
 
 ## Escopo
 
+- Regressão de responsividade (WebView2, dev 0.2.7): em 640 × 720, cada painel ficou com 24,33 px; a 125% de zoom CSS, o clique de teste no segundo painel saiu da janela. Ambos devem continuar legíveis, clicáveis e receber digitação, empilhando quando necessário. Conferir também a folga do texto junto ao divisor: sobreposição reproduzida no Chrome, ainda não medida no WebView2.
+
 - Estilo 2 de `docs/prototipos/guias.html`, retangular com quinas arredondadas (raio das boxes do app).
 - Saem ◧ e ⬒ da barra. ◧ vai para a coluna (ticket 016). ⬒ (recolher topo) vira alternância visível no menu de terminais expandido.
 - Arrastar guia: soltar entre guias, no começo ou no fim reordena (continua separada); soltar sobre a área de outro terminal abre os dois divididos.

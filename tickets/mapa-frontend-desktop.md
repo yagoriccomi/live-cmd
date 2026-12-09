@@ -4,6 +4,12 @@
 **Tracker:** markdown local (`tickets/`)
 **Status do Mapeamento:** Integrado (014–027 em feat/mobile-basic, sem teste no app). Entrega: docs/planos/ENTREGA-frontend-014-027.md
 
+## Auditoria de responsividade e janelas
+
+Reproduzidos no WebView2: [016 — menu lateral](016-coluna-unica.md), [021 — terminais divididos](021-guias.md), [031 — explorador](031-explorador-arquivos.md) e [050 — diálogo SSH](050-dialogo-ssh-janela-baixa.md).
+
+Relatos no Windows, pendentes de reprodução: [051 — janela volta ao topo](051-janela-volta-ao-topo.md) e [052 — janela sai do encaixe lateral](052-janela-sai-do-encaixe-windows.md).
+
 ## Destino
 
 App desktop fácil de ler e de navegar: Aurora refinado, coluna lateral única, lista de sessões com grupos e arraste, configurações enxutas, tela de agente em formulário com autocomplete vindo do host, guias legíveis e atalhos sem conflito com o terminal. Cada ticket é uma fatia entregue em release pequeno.

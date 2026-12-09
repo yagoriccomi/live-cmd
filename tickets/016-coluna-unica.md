@@ -10,10 +10,10 @@ Hoje são duas colunas (menu + lista). Vira uma só, que encolhe para faixa de �
 
 - Faixa de ícones quando fechada; painel com o conteúdo da seleção quando aberta.
 - Botão de alternância (o antigo ◧ da barra de guias, #22) define aberta fixa ou fechada.
-- Fechada: hover expande temporariamente sobre o conteúdo, aceita clique e recolhe ao tirar o mouse.
+- Fechada: passar sobre os ícones não abre a lista de terminais. Clique, Enter ou Espaço no ícone Terminais abre a lista. Mover o ponteiro até um terminal não fecha a lista.
 - Estado salvo em `localStorage`. `Ctrl+Shift+B` continua alternando.
 
 ## Critérios de aceite
 
-- Os dois modos funcionam com mouse e teclado; hover não empurra o terminal.
+- Na dev 0.2.7 (WebView2), passar sobre SSH abriu a lista de terminais; parar na lacuna de 2 px a fechou. O teste deve verificar que o hover não abre a lista e que, após abertura explícita, atravessar lentamente a lacuna permite selecionar o terminal sem reabrir a lista.
 - Botão ◧ some da barra de guias.
