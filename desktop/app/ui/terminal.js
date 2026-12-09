@@ -246,6 +246,8 @@ function renameSession(conn, sid, span, label) {
   if (!span) return;
   editInline(span, cur, async (v) => {
     await invoke("term_rename", { conn, sessionId: sid, label: v });
+    (layoutOf(conn).manualNames ||= {})[sid] = true;
+    saveSideOrder(conn);
     for (const t of allRecs()) if (t.conn === conn && t.sid === sid) { t.label = v; t.title = titleOf(conn, { label: v }); window.histMeta?.(conn, { session_id: sid, label: v, agent: t.agent }); }
     await refresh(conn);
     renderTabs();
@@ -644,7 +646,8 @@ function sessionItem(conn, s) {
   if (key === active) b.setAttribute("aria-current", "true");
   // Nome = rótulo salvo no host (igual em toda máquina e após reiniciar); a pasta atual vai no subtítulo.
   const cwd = dropCwds[key] || s.cwd;
-  const name = el("span", "card-t", (s.label || "Terminal").replace(/\\{2,}/g, "\\")); // host remoto manda barras escapadas
+  const automatic = !layoutOf(conn).manualNames?.[s.session_id] && conns[conn].profiles?.some(p => p.label === s.label);
+  const name = el("span", "card-t", (automatic && baseName(cwd) || s.label || "Terminal").replace(/\\{2,}/g, "\\")); // host remoto manda barras escapadas
   name.ondblclick = (e) => { e.stopPropagation(); renameSession(conn, s.session_id, name); };
   // Visual V1 Aurora: ícone pelo tipo, pasta atual (OSC 7) e estado por extenso.
   const kind = sessionKind(s.label, s.agent);
