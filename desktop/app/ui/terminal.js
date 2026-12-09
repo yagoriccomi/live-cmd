@@ -279,14 +279,15 @@ function target() {
 // Divisor: usa a preferência antiga como padrão para novas divisões.
 const defaultLayout = { stack: false, pct: 50, ...(() => { try { const v = JSON.parse(localStorage.getItem("split-layout") || "{}"); return { stack: !!v.stack, pct: Math.max(10, Math.min(90, +v.pct || 50)) }; } catch { return {}; } })() };
 const splitLayout = () => activeTab()?.layout || defaultLayout;
+const stacked = () => splitLayout().stack || $("term-area").clientWidth < 2 * MIN_PANE.w;
 const saveLayout = saveTabs;
 const MIN_PANE = { w: 180, h: 140 }; // px mínimos de cada painel
 
 function setPct(p, save = false) {
   const layout = activeTab()?.layout;
   if (!layout) return;
-  const r = $("term-area").getBoundingClientRect(), len = layout.stack ? r.height : r.width;
-  const min = len > 0 ? Math.min(45, (layout.stack ? MIN_PANE.h : MIN_PANE.w) / len * 100) : 10;
+  const r = $("term-area").getBoundingClientRect(), len = stacked() ? r.height : r.width;
+  const min = len > 0 ? Math.min(45, (stacked() ? MIN_PANE.h : MIN_PANE.w) / len * 100) : 10;
   layout.pct = Math.max(min, Math.min(100 - min, p));
   $("term-area").style.setProperty("--sp", layout.pct + "%");
   $("sash").setAttribute("aria-valuenow", String(Math.round(layout.pct)));
@@ -302,7 +303,7 @@ function paintSplit() {
   else if (t.max === 1) focusPane = 1;
   paneAct.delete(target()?.key);
   area.classList.toggle("split", !!sp);
-  area.classList.toggle("stack", !!sp && layout.stack);
+  area.classList.toggle("stack", !!sp && stacked());
   area.classList.toggle("max1", !!sp && t.max === 0);
   area.classList.toggle("max2", !!sp && t.max === 1);
   area.style.setProperty("--sp", layout.pct + "%");
@@ -310,7 +311,7 @@ function paintSplit() {
   $("screen").classList.toggle("focused", !!sp && focusPane === 0);
   $("screen2").classList.toggle("focused", !!sp && focusPane === 1);
   const sash = $("sash");
-  sash.setAttribute("aria-orientation", layout.stack ? "horizontal" : "vertical");
+  sash.setAttribute("aria-orientation", stacked() ? "horizontal" : "vertical");
   sash.setAttribute("aria-valuenow", String(Math.round(layout.pct)));
   $("screen2").setAttribute("aria-label", sp ? "Terminal dividido " + sp.title : "Terminal dividido");
   [t, sp].forEach((rec, i) => {
@@ -322,8 +323,8 @@ function paintSplit() {
     if (title) title.textContent = (rec.title || rec.label || "Terminal") + (rec.exited != null ? " (encerrada)" : "");
     h.querySelector(".pane-act").hidden = !paneAct.has(rec.key);
     const o = h.querySelector("[data-act=orient]");
-    o.textContent = layout.stack ? "⇄" : "⇅";
-    o.title = layout.stack ? "Lado a lado" : "Um sobre o outro";
+    o.textContent = stacked() ? "⇄" : "⇅";
+    o.title = stacked() ? "Lado a lado" : "Um sobre o outro";
     o.setAttribute("aria-label", o.title);
     const mx = h.querySelector("[data-act=max]");
     mx.textContent = t.max === i ? "⤡" : "⤢";
@@ -1847,6 +1848,7 @@ function fit() {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(resizeActive, 100);
 }
+new ResizeObserver(() => { if (activeTab()?.split) paintSplit(); }).observe($("term-area"));
 const ro = new ResizeObserver(fit);
 ro.observe($("screen"));
 ro.observe($("screen2"));
@@ -1873,7 +1875,7 @@ ro.observe($("screen2"));
   sash.addEventListener("dblclick", () => setPct(50, true));
   sash.addEventListener("keydown", (e) => {
     const layout = splitLayout();
-    const back = layout.stack ? "ArrowUp" : "ArrowLeft", fwd = layout.stack ? "ArrowDown" : "ArrowRight";
+    const back = stacked() ? "ArrowUp" : "ArrowLeft", fwd = stacked() ? "ArrowDown" : "ArrowRight";
     if (e.key === back || e.key === fwd) setPct(layout.pct + (e.key === fwd ? 2 : -2), true);
     else if (e.key === "Enter" || e.key === "Home") setPct(50, true);
     else return;
