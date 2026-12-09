@@ -90,6 +90,7 @@ label { display:block; margin-bottom:var(--sp-4); }
 .device-row .status { font-size:.8rem; }
 .dot-ok { color:var(--ok); }
 .empty { text-align:center; padding:calc(var(--space)*8) var(--space); }
+#ssh-dlg { box-sizing:border-box; max-height:calc(100dvh - 16px); overflow-y:auto; }
 .dialog-scrim { position:fixed; inset:0; background:var(--scrim); display:grid; place-items:center; }
 dialog { position:static; display:block; width:360px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); color:var(--text); padding:calc(var(--space)*2.5); box-shadow:var(--shadow); }
 
