@@ -1,6 +1,6 @@
 # Ticket 014 — Legibilidade do Aurora
 
-**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Integrado em feat/mobile-basic, falta teste no app · **Bloqueado por:** —
+**Labels:** `wayfinder:task` · **Pai:** [mapa-frontend-desktop](mapa-frontend-desktop.md) · **Status:** Fechado (Resolvido) · **Bloqueado por:** —
 
 ## Contexto
 
@@ -18,3 +18,7 @@ Maior dor: ler e achar as coisas (#2). Refinar o Aurora, sem tema novo (#7). Pri
 - Texto principal e secundário com contraste mínimo WCAG AA (4.5:1) nas telas principais.
 - Card ativo legível; nome remoto exibido como caminho normal.
 - Nenhuma mudança de layout ou navegação nesta fatia.
+
+## Evidência no app dev (2026-12-09)
+
+`014-aurora.mjs` e `014-contraste.mjs` passaram no WebView2 sem retry. Na conferência final, as 25 medições em sete telas superaram 4,5:1. O menor contraste foi 8,81:1; o título e o subtítulo da sessão ativa atingiram 15,13:1. O teste de apresentação exibiu `S:\Projetos\Aurora` sem duplicar separadores. Correção integrada em `b947195`.
