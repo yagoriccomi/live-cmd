@@ -8,8 +8,8 @@ pub struct Entry { pub rel_path: String, pub size_bytes: u64, pub sha256: String
 #[derive(Debug, Default)]
 pub struct Manifest {
     pub entries: Vec<Entry>,
-    /// Raízes extras (worktrees de subagentes ativos, D2), cada uma com suas entradas.
-    pub extras: Vec<(PathBuf, Vec<Entry>)>,
+    /// Raízes extras (worktrees de subagentes ativos, D2), cada uma com suas entradas, links e exclusões.
+    pub extras: Vec<(PathBuf, Manifest)>,
     /// Pastas de build excluídas: (rel_path, bytes).
     pub excluded: Vec<(String, u64)>,
     /// Links e reparse points registrados e não seguidos.
@@ -82,9 +82,10 @@ pub fn build(root: &Path, extra_roots: &[PathBuf]) -> io::Result<Manifest> {
     walk(root, root, "", &mut m, &mut entries)?;
     m.entries = entries;
     for x in extra_roots {
-        let mut e = Vec::new();
-        walk(x, x, "", &mut m, &mut e)?;
-        m.extras.push((x.clone(), e));
+        let (mut xm, mut e) = (Manifest::default(), Vec::new());
+        walk(x, x, "", &mut xm, &mut e)?;
+        xm.entries = e;
+        m.extras.push((x.clone(), xm));
     }
     m.head = git_out(root, &["rev-parse", "HEAD"]);
     m.branch = git_out(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
@@ -105,15 +106,17 @@ pub fn build(root: &Path, extra_roots: &[PathBuf]) -> io::Result<Manifest> {
     Ok(m)
 }
 
-fn entries_json(es: &[Entry]) -> Vec<Value> {
-    es.iter().map(|e| json!({"rel_path": e.rel_path, "kind": "file", "size_bytes": e.size_bytes, "sha256": e.sha256, "mtime_ms": e.mtime_ms})).collect()
+fn entries_json(m: &Manifest) -> Vec<Value> {
+    let mut es: Vec<Value> = m.entries.iter().map(|e| json!({"rel_path": e.rel_path, "kind": "file", "size_bytes": e.size_bytes, "sha256": e.sha256, "mtime_ms": e.mtime_ms})).collect();
+    es.extend(m.links.iter().map(|l| json!({"rel_path": l, "kind": "link"})));
+    es
 }
 
 impl Manifest {
     /// JSON da SPEC §Manifesto. `chat` é `None` quando o chat não viaja.
     pub fn to_json(&self, migration_id: &str, root: &Path, chat: Option<Value>) -> Value {
-        let mut entries = entries_json(&self.entries);
-        entries.extend(self.links.iter().map(|l| json!({"rel_path": l, "kind": "link"})));
+        let entries = entries_json(self);
+        let excl = |m: &Manifest| m.excluded.iter().map(|e| e.0.clone()).collect::<Vec<_>>();
         json!({
             "migration_id": migration_id,
             "v": 1,
@@ -123,9 +126,9 @@ impl Manifest {
                 "head": self.head, "branch": self.branch,
                 "worktrees": self.worktrees.iter().map(|(r, h, b)| json!({"rel_path": r, "head": h, "branch": b})).collect::<Vec<_>>(),
             },
-            "excluded_dirs": self.excluded.iter().map(|e| &e.0).collect::<Vec<_>>(),
+            "excluded_dirs": excl(self),
             // ponytail: `agent` da spec fica para o chamador (D2); entradas de cada raiz extra vão aninhadas aqui.
-            "extra_roots": self.extras.iter().map(|(p, es)| json!({"src_path": p.to_string_lossy(), "entries": entries_json(es)})).collect::<Vec<_>>(),
+            "extra_roots": self.extras.iter().map(|(p, x)| json!({"src_path": p.to_string_lossy(), "entries": entries_json(x), "excluded_dirs": excl(x)})).collect::<Vec<_>>(),
             "chat": chat,
             "entries": entries,
         })
@@ -237,7 +240,7 @@ mod tests {
         put(&ativo, "novo/z.txt", "z");
         let m = build(&r, &[ativo.clone()]).unwrap();
         assert_eq!(m.extras.len(), 1);
-        assert!(m.extras[0].1.iter().any(|e| e.rel_path == "novo/z.txt"));
+        assert!(m.extras[0].1.entries.iter().any(|e| e.rel_path == "novo/z.txt"));
         let nt: Vec<_> = m.not_taken.iter().map(|p| fs::canonicalize(p).unwrap()).collect();
         assert!(nt.contains(&fs::canonicalize(&fora).unwrap()), "{nt:?}");
         assert!(!nt.contains(&fs::canonicalize(&ativo).unwrap()));
@@ -273,6 +276,25 @@ mod tests {
         assert_ne!(sha256(&j), sha256(&m.to_json("outro", &r, None)));
         let _ = Command::new("git").args(["worktree", "remove", "--force", "wts/x"]).current_dir(&r).output();
         let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn raiz_extra_guarda_links_e_exclusoes() {
+        let r = tmp("xr_main");
+        let x = tmp("xr_extra");
+        put(&r, "a.txt", "a");
+        put(&x, "b.txt", "b");
+        put(&x, "android/build/o.bin", "zz");
+        let st = Command::new("cmd").args(["/C", "mklink", "/J", x.join("jx").to_str().unwrap(), x.join("android").to_str().unwrap()]).output().unwrap();
+        assert!(st.status.success());
+        let j = build(&r, &[x.clone()]).unwrap().to_json("m", &r, None);
+        let es = j["entries"].as_array().unwrap();
+        assert!(es.iter().all(|e| e["rel_path"] != "jx"), "{es:?}");
+        assert_eq!(j["excluded_dirs"], serde_json::json!([]));
+        let xr = &j["extra_roots"][0];
+        assert!(xr["entries"].as_array().unwrap().iter().any(|e| e["rel_path"] == "jx" && e["kind"] == "link"), "{xr}");
+        assert_eq!(xr["excluded_dirs"], serde_json::json!(["android/build"]));
+        for p in [&r, &x] { let _ = fs::remove_dir_all(p); }
     }
 
     #[test]
