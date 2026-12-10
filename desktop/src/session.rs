@@ -515,6 +515,17 @@ mod tests {
         assert_eq!(t.resize(3, sid, 1, 1), Err(InvalidMessage));
     }
 
+    /// Ticket 048: rajada de resizes de um painel; o PTY fica com o último tamanho.
+    #[test]
+    fn rajada_de_resizes_aplica_o_ultimo() {
+        let (mut t, sid, log) = new();
+        t.attach(1, A, sid, None, Some((80, 24)), 0).unwrap();
+        for i in 0..30u16 { t.resize(1, sid, 60 + i, 20 + i % 5).unwrap(); }
+        t.resize(1, sid, 133, 41).unwrap();
+        assert_eq!(log.lock().unwrap().sizes.last(), Some(&(133, 41)));
+        assert_eq!(t.size(&sid), Some((133, 41)));
+    }
+
     #[test]
     fn revoke_drops_attach_and_input_state() {
         let (mut t, sid, log) = new();

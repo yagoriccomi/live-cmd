@@ -211,6 +211,23 @@ mod tests {
         assert_eq!(wait(&rx, &mut acc, "\u{0}never"), Err(7));
     }
 
+    /// Ticket 048: rajada de resizes (arrastar o divisor); o console do filho (o ssh.exe lê dele) fica com o último.
+    #[test]
+    fn rajada_de_resizes_termina_no_ultimo_tamanho() {
+        let (tx, rx) = mpsc::channel();
+        let mut p = ConPty::spawn("cmd.exe", None, 80, 25, move |e| { let _ = tx.send(e); }).unwrap();
+        let mut acc = String::new();
+        p.write(b"echo pronto\r").unwrap();
+        wait(&rx, &mut acc, "pronto\r\n").unwrap();
+        for i in 0..40u16 { p.resize(60 + i * 3, 15 + i % 20).unwrap(); }
+        p.resize(133, 41).unwrap();
+        p.write(b"mode con & echo mode-done\r").unwrap();
+        wait(&rx, &mut acc, "mode-done").unwrap();
+        let m = wait(&rx, &mut acc, "mode-done").unwrap();
+        assert!(m.contains("133") && m.contains("41"), "{m:?}");
+        p.write(b"exit 0\r").unwrap();
+    }
+
     #[test]
     fn cwd_inicial() {
         let (tx, rx) = mpsc::channel();
