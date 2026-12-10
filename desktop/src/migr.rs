@@ -1,4 +1,5 @@
 //! Manifesto da migração de projeto (ticket 054, SPEC-migracao-projeto §Manifesto).
+use serde_json::{json, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +18,8 @@ pub struct Manifest {
     pub branch: Option<String>,
     /// Worktrees fora da raiz que não viajam.
     pub not_taken: Vec<PathBuf>,
+    /// Worktrees dentro da raiz: (rel_path, head, branch).
+    pub worktrees: Vec<(String, String, Option<String>)>,
 }
 
 /// Pastas de build excluídas em qualquer nível (D1). `dist` só se o git a ignora; `build` só dentro de `android/`.
@@ -87,12 +90,66 @@ pub fn build(root: &Path, extra_roots: &[PathBuf]) -> io::Result<Manifest> {
     m.branch = git_out(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
     let croot = fs::canonicalize(root)?;
     let cextra: Vec<_> = extra_roots.iter().filter_map(|p| fs::canonicalize(p).ok()).collect();
-    for line in git_out(root, &["worktree", "list", "--porcelain"]).unwrap_or_default().lines() {
-        let Some(p) = line.strip_prefix("worktree ") else { continue };
-        let Ok(c) = fs::canonicalize(p) else { continue };
-        if !c.starts_with(&croot) && !cextra.contains(&c) { m.not_taken.push(PathBuf::from(p)); }
+    for block in git_out(root, &["worktree", "list", "--porcelain"]).unwrap_or_default().split("
+
+") {
+        let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(str::to_owned);
+        let Some(p) = field("worktree ") else { continue };
+        let Ok(c) = fs::canonicalize(&p) else { continue };
+        if c == croot { continue }
+        if let Ok(rel) = c.strip_prefix(&croot) {
+            let rel = rel.components().map(|x| x.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            m.worktrees.push((rel, field("HEAD ").unwrap_or_default(), field("branch refs/heads/")));
+        } else if !cextra.contains(&c) { m.not_taken.push(PathBuf::from(p)); }
     }
     Ok(m)
+}
+
+fn entries_json(es: &[Entry]) -> Vec<Value> {
+    es.iter().map(|e| json!({"rel_path": e.rel_path, "kind": "file", "size_bytes": e.size_bytes, "sha256": e.sha256, "mtime_ms": e.mtime_ms})).collect()
+}
+
+impl Manifest {
+    /// JSON da SPEC §Manifesto. `chat` é `None` quando o chat não viaja.
+    pub fn to_json(&self, migration_id: &str, root: &Path, chat: Option<Value>) -> Value {
+        let mut entries = entries_json(&self.entries);
+        entries.extend(self.links.iter().map(|l| json!({"rel_path": l, "kind": "link"})));
+        json!({
+            "migration_id": migration_id,
+            "v": 1,
+            "root_name": root.file_name().map(|n| n.to_string_lossy()),
+            "src_root": root.to_string_lossy(),
+            "git": {
+                "head": self.head, "branch": self.branch,
+                "worktrees": self.worktrees.iter().map(|(r, h, b)| json!({"rel_path": r, "head": h, "branch": b})).collect::<Vec<_>>(),
+            },
+            "excluded_dirs": self.excluded.iter().map(|e| &e.0).collect::<Vec<_>>(),
+            // ponytail: `agent` da spec fica para o chamador (D2); entradas de cada raiz extra vão aninhadas aqui.
+            "extra_roots": self.extras.iter().map(|(p, es)| json!({"src_path": p.to_string_lossy(), "entries": entries_json(es)})).collect::<Vec<_>>(),
+            "chat": chat,
+            "entries": entries,
+        })
+    }
+}
+
+/// SHA-256 do manifesto inteiro (bytes do `serde_json::to_vec`).
+pub fn sha256(manifest: &Value) -> String {
+    use sha2::Digest;
+    crate::files::hex(&sha2::Sha256::digest(serde_json::to_vec(manifest).unwrap_or_default()))
+}
+
+/// Páginas de até 1000 itens ou 48 KiB (C4 §8A). Item maior que 48 KiB vai sozinho.
+pub fn pages(items: &[Value]) -> Vec<Vec<Value>> {
+    let mut out: Vec<Vec<Value>> = vec![];
+    let mut bytes = 0;
+    for v in items {
+        let n = v.to_string().len() + 1;
+        match out.last_mut() {
+            Some(p) if p.len() < 1000 && bytes + n <= 48 * 1024 - 1 => { bytes += n; p.push(v.clone()); }
+            _ => { bytes = n + 1; out.push(vec![v.clone()]); }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -185,5 +242,47 @@ mod tests {
         assert!(nt.contains(&fs::canonicalize(&fora).unwrap()), "{nt:?}");
         assert!(!nt.contains(&fs::canonicalize(&ativo).unwrap()));
         for p in [&r, &fora, &ativo] { let _ = fs::remove_dir_all(p); }
+    }
+    #[test]
+    fn json_do_manifesto() {
+        let r = tmp("json");
+        git(&r, &["init", "-q", "-b", "main"]);
+        put(&r, "a.txt", "abc");
+        git(&r, &["add", "."]);
+        git(&r, &["commit", "-qm", "i"]);
+        git(&r, &["worktree", "add", "-q", "-b", "wt", r.join("wts/x").to_str().unwrap()]);
+        let mut m = build(&r, &[]).unwrap();
+        m.links.push("lnk".into());
+        let chat = serde_json::json!({"folder": "f", "file": "u.jsonl", "size_bytes": 0, "sha256": "x"});
+        let j = m.to_json("mid", &r, Some(chat.clone()));
+        assert_eq!(j["migration_id"], "mid");
+        assert_eq!(j["v"], 1);
+        assert_eq!(j["root_name"], r.file_name().unwrap().to_str().unwrap());
+        assert_eq!(j["src_root"], r.to_str().unwrap());
+        assert_eq!(j["chat"], chat);
+        assert_eq!(j["git"]["branch"], "main");
+        let wt = &j["git"]["worktrees"][0];
+        assert_eq!(wt["rel_path"], "wts/x");
+        assert_eq!(wt["branch"], "wt");
+        assert_eq!(wt["head"], j["git"]["head"]);
+        let es = j["entries"].as_array().unwrap();
+        assert!(es.iter().any(|e| e["rel_path"] == "a.txt" && e["kind"] == "file" && e["size_bytes"] == 3));
+        assert!(es.iter().any(|e| e["rel_path"] == "lnk" && e["kind"] == "link"));
+        assert_eq!(m.to_json("mid", &r, None)["chat"], serde_json::Value::Null);
+        assert_eq!(sha256(&j).len(), 64);
+        assert_ne!(sha256(&j), sha256(&m.to_json("outro", &r, None)));
+        let _ = Command::new("git").args(["worktree", "remove", "--force", "wts/x"]).current_dir(&r).output();
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn paginas_1000_ou_48k() {
+        let v: Vec<_> = (0..2500).map(|i| serde_json::json!({"i": i})).collect();
+        let p = pages(&v);
+        assert_eq!(p.iter().map(Vec::len).collect::<Vec<_>>(), [1000, 1000, 500]);
+        let big: Vec<_> = (0..10).map(|_| serde_json::json!("x".repeat(10_000))).collect();
+        let p = pages(&big);
+        assert!(p.len() > 2 && p.iter().all(|q| serde_json::to_vec(q).unwrap().len() <= 48 * 1024));
+        assert_eq!(p.concat(), big);
     }
 }
