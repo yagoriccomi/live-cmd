@@ -1,0 +1,28 @@
+# 053 — Migrar projeto e contexto do chat entre PCs
+
+**Status:** Aberto
+**Origem:** Pedido do usuário em 2026-12-09.
+
+## Escopo
+
+Mover depressa o projeto de um PC para outro mais forte, rodar os testes lá e depois trazer tudo de volta ao PC original. A transferência leva:
+
+- todos os arquivos da pasta do projeto, inclusive os não versionados e as worktrees em uso;
+- se possível, o contexto do chat atual do OpenClaude, para retomar a conversa no outro PC.
+
+A ida e a volta usam o mesmo procedimento. Antes da cópia, nenhum agente pode estar escrevendo na pasta.
+
+Notas para a triage:
+
+- O OpenClaude grava as sessões em `~/.openclaude/projects/<pasta-codificada>/*.jsonl`. O nome da pasta deriva do caminho do projeto, por exemplo `S--Projetos-live-cmd`. Manter o mesmo caminho nos dois PCs permite retomar com `--resume`.
+- `target/`, `node_modules/` e as caches de build podem ser excluídos ou levados. Excluir reduz a cópia, mas obriga a recompilar.
+- Decidir na triage se é recurso do produto, usando a transferência de arquivos P2P do live-cmd, ou um script de desenvolvimento.
+
+## Critérios de aceite
+
+- Um comando ou ação copia a pasta do projeto do PC A para o PC B.
+- No PC B, a cópia tem o mesmo `git status` e o mesmo `HEAD` do PC A, incluindo arquivos não versionados.
+- O chat atual retoma no PC B com o histórico da conversa.
+- O mesmo procedimento traz projeto e chat de volta ao PC A, sem perder alterações feitas no PC B.
+- Cópia interrompida não corrompe o destino. A nova tentativa retoma ou recomeça com segurança.
+- Nada é sobrescrito no destino sem aviso quando lá houver alterações mais recentes.
