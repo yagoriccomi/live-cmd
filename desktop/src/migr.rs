@@ -1,0 +1,189 @@
+//! Manifesto da migração de projeto (ticket 054, SPEC-migracao-projeto §Manifesto).
+use std::{fs, io, path::{Path, PathBuf}};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry { pub rel_path: String, pub size_bytes: u64, pub sha256: String, pub mtime_ms: u64 }
+
+#[derive(Debug, Default)]
+pub struct Manifest {
+    pub entries: Vec<Entry>,
+    /// Raízes extras (worktrees de subagentes ativos, D2), cada uma com suas entradas.
+    pub extras: Vec<(PathBuf, Vec<Entry>)>,
+    /// Pastas de build excluídas: (rel_path, bytes).
+    pub excluded: Vec<(String, u64)>,
+    /// Links e reparse points registrados e não seguidos.
+    pub links: Vec<String>,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    /// Worktrees fora da raiz que não viajam.
+    pub not_taken: Vec<PathBuf>,
+}
+
+/// Pastas de build excluídas em qualquer nível (D1). `dist` só se o git a ignora; `build` só dentro de `android/`.
+const BUILD_DIRS: [&str; 7] = ["target", "node_modules", ".gradle", ".expo", ".next", "__pycache__", ".venv"];
+
+fn git_out(root: &Path, args: &[&str]) -> Option<String> {
+    let o = std::process::Command::new("git").args(args).current_dir(root).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+}
+
+fn is_link(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+}
+
+fn excluded(root: &Path, rel: &str, name: &str) -> bool {
+    BUILD_DIRS.contains(&name)
+        || (name == "build" && rel.rsplit('/').nth(1) == Some("android"))
+        || (name == "dist" && std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success()))
+}
+
+fn dir_size(p: &Path) -> u64 {
+    fs::read_dir(p).into_iter().flatten().flatten().map(|e| match e.metadata() {
+        Ok(m) if is_link(&m) => 0,
+        Ok(m) if m.is_dir() => dir_size(&e.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }).sum()
+}
+
+fn file_entry(p: &Path, rel: String, m: &fs::Metadata) -> io::Result<Entry> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    io::copy(&mut fs::File::open(p)?, &mut h)?;
+    let mtime_ms = m.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    Ok(Entry { rel_path: rel, size_bytes: m.len(), sha256: crate::files::hex(&h.finalize()), mtime_ms })
+}
+
+/// ponytail: recursivo e sequencial, sem limite de profundidade; trocar por pilha explícita se surgir árvore patológica.
+fn walk(root: &Path, dir: &Path, prefix: &str, out: &mut Manifest, entries: &mut Vec<Entry>) -> io::Result<()> {
+    let mut list: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<_>>()?;
+    list.sort_by_key(|e| e.file_name());
+    for e in list {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let m = fs::symlink_metadata(e.path())?;
+        if is_link(&m) { out.links.push(rel); }
+        else if m.is_dir() {
+            if excluded(root, &rel, &name) { out.excluded.push((rel, dir_size(&e.path()))); }
+            else { walk(root, &e.path(), &rel, out, entries)?; }
+        } else { entries.push(file_entry(&e.path(), rel, &m)?); }
+    }
+    Ok(())
+}
+
+/// Varre `root` e as `extra_roots` passadas pelo chamador (D2: worktrees de subagentes ativos; nunca descobertas aqui).
+pub fn build(root: &Path, extra_roots: &[PathBuf]) -> io::Result<Manifest> {
+    let mut m = Manifest::default();
+    let mut entries = Vec::new();
+    walk(root, root, "", &mut m, &mut entries)?;
+    m.entries = entries;
+    for x in extra_roots {
+        let mut e = Vec::new();
+        walk(x, x, "", &mut m, &mut e)?;
+        m.extras.push((x.clone(), e));
+    }
+    m.head = git_out(root, &["rev-parse", "HEAD"]);
+    m.branch = git_out(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    let croot = fs::canonicalize(root)?;
+    let cextra: Vec<_> = extra_roots.iter().filter_map(|p| fs::canonicalize(p).ok()).collect();
+    for line in git_out(root, &["worktree", "list", "--porcelain"]).unwrap_or_default().lines() {
+        let Some(p) = line.strip_prefix("worktree ") else { continue };
+        let Ok(c) = fs::canonicalize(p) else { continue };
+        if !c.starts_with(&croot) && !cextra.contains(&c) { m.not_taken.push(PathBuf::from(p)); }
+    }
+    Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("migr-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+    fn put(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    fn git(root: &Path, args: &[&str]) {
+        assert!(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(root).output().unwrap().status.success(), "{args:?}");
+    }
+    fn rels(m: &Manifest) -> Vec<String> { m.entries.iter().map(|e| e.rel_path.clone()).collect() }
+
+    #[test]
+    fn exclui_build_e_leva_ignorado_e_nao_versionado() {
+        let r = tmp("u1");
+        git(&r, &["init", "-q", "-b", "main"]);
+        put(&r, ".gitignore", ".env\ndist/\n");
+        put(&r, "src/x.rs", "fn main(){}");
+        git(&r, &["add", "."]);
+        git(&r, &["commit", "-qm", "i"]);
+        put(&r, ".env", "SEGREDO=1");
+        put(&r, "solto.txt", "nao versionado");
+        for d in ["target/a", "a/node_modules/b", ".gradle/c", "android/build/d", ".expo/e", ".next/f", "p/__pycache__/g", ".venv/h", "dist/i"] { put(&r, d, "xx"); }
+        put(&r, "build/fica", "1");
+        let m = build(&r, &[]).unwrap();
+        let v = rels(&m);
+        for want in [".env", "src/x.rs", "solto.txt", "build/fica", ".git/HEAD"] { assert!(v.contains(&want.to_string()), "falta {want}: {v:?}"); }
+        assert!(v.iter().all(|p| !p.starts_with("target") && !p.contains("node_modules") && !p.starts_with(".gradle") && !p.starts_with("android/build") && !p.starts_with(".expo") && !p.starts_with(".next") && !p.contains("__pycache__") && !p.starts_with(".venv") && !p.starts_with("dist/")), "{v:?}");
+        let ex: Vec<_> = m.excluded.iter().map(|e| e.0.as_str()).collect();
+        assert!(ex.contains(&"target") && ex.contains(&"a/node_modules") && ex.contains(&"android/build") && ex.contains(&"dist"), "{ex:?}");
+        assert_eq!(m.excluded.iter().find(|e| e.0 == "target").unwrap().1, 2);
+        assert_eq!(m.branch.as_deref(), Some("main"));
+        assert_eq!(m.head.as_ref().map(|h| h.len()), Some(40));
+        fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
+    fn dist_nao_ignorado_viaja() {
+        let r = tmp("dist");
+        git(&r, &["init", "-q"]);
+        put(&r, "dist/app.js", "x");
+        let m = build(&r, &[]).unwrap();
+        assert!(rels(&m).contains(&"dist/app.js".to_string()));
+        assert!(m.excluded.is_empty());
+        fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
+    fn hash_tamanho_e_barra() {
+        let r = tmp("hash");
+        put(&r, "a/b/c.txt", "abc");
+        let m = build(&r, &[]).unwrap();
+        let e = m.entries.iter().find(|e| e.rel_path == "a/b/c.txt").expect("rel com /");
+        assert_eq!(e.size_bytes, 3);
+        assert_eq!(e.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(e.mtime_ms > 0);
+        fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
+    fn raizes_extras_e_worktree_de_fora() {
+        let r = tmp("wt");
+        let fora = tmp("wt-fora");
+        let ativo = tmp("wt-ativo");
+        fs::remove_dir_all(&fora).unwrap();
+        fs::remove_dir_all(&ativo).unwrap();
+        git(&r, &["init", "-q", "-b", "main"]);
+        put(&r, "a.txt", "1");
+        git(&r, &["add", "."]);
+        git(&r, &["commit", "-qm", "i"]);
+        git(&r, &["worktree", "add", "-q", fora.to_str().unwrap()]);
+        git(&r, &["worktree", "add", "-q", ativo.to_str().unwrap()]);
+        put(&ativo, "novo/z.txt", "z");
+        let m = build(&r, &[ativo.clone()]).unwrap();
+        assert_eq!(m.extras.len(), 1);
+        assert!(m.extras[0].1.iter().any(|e| e.rel_path == "novo/z.txt"));
+        let nt: Vec<_> = m.not_taken.iter().map(|p| fs::canonicalize(p).unwrap()).collect();
+        assert!(nt.contains(&fs::canonicalize(&fora).unwrap()), "{nt:?}");
+        assert!(!nt.contains(&fs::canonicalize(&ativo).unwrap()));
+        for p in [&r, &fora, &ativo] { let _ = fs::remove_dir_all(p); }
+    }
+}

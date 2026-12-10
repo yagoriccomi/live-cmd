@@ -6,6 +6,7 @@ pub mod appdata;
 pub mod extras;
 pub mod ipc;
 mod files;
+pub mod migr;
 mod proto;
 mod screen;
 mod session;
