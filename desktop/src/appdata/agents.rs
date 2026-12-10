@@ -53,7 +53,10 @@ fn edit(dir: &Path, f: impl FnOnce(&mut Vec<Agent>)) -> Result<(), String> {
 /// Registra (ou atualiza) a sessão como a usada mais recentemente.
 pub fn record(dir: &Path, mut a: Agent) -> Result<(), String> {
     a.used_ms = now_ms();
-    edit(dir, |l| { l.retain(|x| !(x.conn == a.conn && x.session_id == a.session_id)); l.insert(0, a); })
+    edit(dir, |l| {
+        // Renomear/retomar chega com `chat_id: None`; a conversa já associada (D3) continua.
+        if a.chat_id.is_none() { a.chat_id = l.iter().find(|x| x.conn == a.conn && x.session_id == a.session_id).and_then(|x| x.chat_id.clone()); }
+        l.retain(|x| !(x.conn == a.conn && x.session_id == a.session_id)); l.insert(0, a); })
 }
 
 /// "Salvar como padrão" da nova sessão de agente (`agent-default.json`): o diálogo desktop e o celular
@@ -140,6 +143,9 @@ mod tests {
         set_chat_id(&d, "c", "s1", "abc").unwrap();
         let a = &read(&d)[0];
         assert_eq!((a.chat_id.as_deref(), a.used_ms), (Some("abc"), used));
+        // Renomear/retomar regrava o agente com `chat_id: None`; o id anterior fica.
+        record(&d, ag("c", "s1", None, 0)).unwrap();
+        assert_eq!(read(&d)[0].chat_id.as_deref(), Some("abc"));
         let _ = std::fs::remove_dir_all(d);
     }
 }

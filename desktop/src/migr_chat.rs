@@ -3,12 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde_json::Value;
-
 /// Pasta do OpenClaude para um caminho: todo caractere fora de `[A-Za-z0-9]` vira `-`.
 /// `S:\Projetos\live-cmd` gera `S--Projetos-live-cmd`; `C:\Users\y\.openclaude` gera `C--Users-y--openclaude`.
+/// Acima de 200 unidades UTF-16 corta e soma `-` + djb2 em base 36, como `sanitizePath` do `cli.mjs`.
 pub fn encode_path(path: &str) -> String {
-    path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    let u: Vec<u16> = path.encode_utf16().collect();
+    let s: String = u.iter().map(|&c| match char::from_u32(c as u32) { Some(x) if x.is_ascii_alphanumeric() => x, _ => '-' }).collect();
+    if s.len() <= 200 { return s; }
+    let h = u.iter().fold(0i32, |h, &c| (h << 5).wrapping_sub(h).wrapping_add(c as i32));
+    let (mut n, mut b36) = (h.unsigned_abs(), Vec::new());
+    loop { b36.push(char::from_digit(n % 36, 36).unwrap()); n /= 36; if n == 0 { break; } }
+    format!("{}-{}", &s[..200], b36.iter().rev().collect::<String>())
 }
 
 /// Resultado da escolha da sessão atual numa pasta codificada.
@@ -44,15 +49,26 @@ pub fn list_sessions(dir: &Path) -> Vec<String> {
 }
 
 /// Reescreve o `.jsonl` para um caminho novo (D4): em cada linha JSON, toda string igual a `old`
-/// ou que começa com `old` seguido de separador passa a usar `new`. Linha que não é JSON fica igual.
+/// ou que começa com `old` seguido de separador passa a usar `new`. Troca só esses tokens no texto
+/// original: números, ordem, espaços e escapes ficam. Linha que não é JSON fica igual.
+// ponytail: só strings inteiras de caminho; menção em texto livre fica, pois mudar a fala do chat é arriscado.
 pub fn rewrite_jsonl(text: &str, old: &str, new: &str) -> String {
     text.split_inclusive('\n').map(|line| {
-        let body = line.trim_end_matches(['\r', '\n']);
-        let end = &line[body.len()..];
-        match serde_json::from_str::<Value>(body) {
-            Ok(mut v) => { swap(&mut v, old, new); format!("{v}{end}") }
-            Err(_) => line.to_owned(),
+        if serde_json::from_str::<serde::de::IgnoredAny>(line.trim_end_matches(['\r', '\n'])).is_err() { return line.to_owned(); }
+        let (mut out, mut rest) = (String::with_capacity(line.len()), line);
+        while let Some(i) = rest.find('"') {
+            let b = rest.as_bytes();
+            let mut j = i + 1;
+            while b[j] != b'"' { j += if b[j] == b'\\' { 2 } else { 1 }; }
+            out.push_str(&rest[..i]);
+            let tok = &rest[i..=j];
+            match serde_json::from_str::<String>(tok).ok().and_then(|s| swap(&s, old, new)) {
+                Some(s) => out.push_str(&serde_json::to_string(&s).unwrap()),
+                None => out.push_str(tok),
+            }
+            rest = &rest[j + 1..];
         }
+        out + rest
     }).collect()
 }
 
@@ -62,17 +78,13 @@ fn jsonls(dir: &Path) -> Vec<(String, PathBuf)> {
         .filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), p))).collect()
 }
 
-/// Troca o prefixo `old` por `new` em toda string que é o caminho ou está abaixo dele.
-// ponytail: só strings inteiras de caminho; menção em texto livre fica, pois mudar a fala do chat é arriscado.
-fn swap(v: &mut Value, old: &str, new: &str) {
-    match v {
-        Value::String(s) => {
-            if let Some(t) = s.strip_prefix(old).filter(|t| t.is_empty() || t.starts_with(['\\', '/'])) { *s = format!("{new}{t}"); }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|x| swap(x, old, new)),
-        Value::Object(o) => o.values_mut().for_each(|x| swap(x, old, new)),
-        _ => {}
-    }
+/// `s` com o prefixo `old` trocado por `new`, se `s` é o caminho ou está abaixo dele (sem diferenciar
+/// maiúsculas nem `/` e `\`, como em [`inside`]).
+fn swap(s: &str, old: &str, new: &str) -> Option<String> {
+    let n = |x: &str| x.replace('\\', "/").to_lowercase();
+    let o = old.trim_end_matches(['\\', '/']);
+    let t = s.get(o.len()..).filter(|t| t.is_empty() || t.starts_with(['\\', '/']))?;
+    (n(&s[..o.len()]) == n(o)).then(|| format!("{new}{t}"))
 }
 
 /// Motivo da pré-condição de quietude reprovar.
@@ -119,6 +131,7 @@ pub fn check_quiet(root: &Path, chat: Option<&Path>, active: &[(String, String)]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs;
 
     fn tmp(name: &str) -> PathBuf {
@@ -191,6 +204,22 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(l[1]).unwrap()["cwd"], r"C:\p\apple", "prefixo sem separador fica");
         assert_eq!(l[2], "nao json");
         assert!(out.ends_with('\n'));
+    }
+
+    #[test]
+    fn d4_rewrite_preserva_texto() {
+        let line = concat!(r#"{"z":12345678901234567890123,"a" : "C:\\P\\APP\\x.rs","t":"\u00e9 C:\\p\\app","c":"c:/p/app"}"#, "\r\n");
+        let want = concat!(r#"{"z":12345678901234567890123,"a" : "D:\\w\\app\\x.rs","t":"\u00e9 C:\\p\\app","c":"D:\\w\\app"}"#, "\r\n");
+        assert_eq!(rewrite_jsonl(line, r"C:\p\app", r"D:\w\app"), want);
+        assert_eq!(rewrite_jsonl("{quebrado \"C:\\\\p\\\\app\"\n", r"C:\p\app", "D:"), "{quebrado \"C:\\\\p\\\\app\"\n");
+    }
+
+    #[test]
+    fn u2_encode_longo() {
+        // Valor medido no bundle: sanitizePath corta em 200 e soma Math.abs(djb2Hash(name)).toString(36).
+        let p = format!(r"C:\{}", "a".repeat(250));
+        let e = encode_path(&p);
+        assert_eq!(e, format!("C--{}-hltyrp", "a".repeat(197)));
     }
 
     #[test]
