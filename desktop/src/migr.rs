@@ -22,7 +22,7 @@ pub struct Manifest {
     pub worktrees: Vec<(String, String, Option<String>)>,
 }
 
-/// Pastas de build excluídas em qualquer nível (D1). `dist` só se o git a ignora; `build` só dentro de `android/`.
+/// Pastas de build excluídas em qualquer nível (D1). `dist` só se o git a ignora; `build` só em qualquer nível abaixo de `android/`.
 const BUILD_DIRS: [&str; 7] = ["target", "node_modules", ".gradle", ".expo", ".next", "__pycache__", ".venv"];
 
 fn git_out(root: &Path, args: &[&str]) -> Option<String> {
@@ -37,7 +37,7 @@ fn is_link(m: &fs::Metadata) -> bool {
 
 fn excluded(root: &Path, rel: &str, name: &str) -> bool {
     BUILD_DIRS.contains(&name)
-        || (name == "build" && rel.rsplit('/').nth(1) == Some("android"))
+        || (name == "build" && rel.rsplit('/').skip(1).any(|s| s == "android"))
         || (name == "dist" && std::process::Command::new("git").args(["check-ignore", "-q", rel]).current_dir(root).status().is_ok_and(|s| s.success()))
 }
 
@@ -189,9 +189,12 @@ mod tests {
         put(&r, "solto.txt", "nao versionado");
         for d in ["target/a", "a/node_modules/b", ".gradle/c", "android/build/d", ".expo/e", ".next/f", "p/__pycache__/g", ".venv/h", "dist/i"] { put(&r, d, "xx"); }
         put(&r, "build/fica", "1");
+        put(&r, "src/build/fica", "1");
+        put(&r, "android/app/build/sai", "1");
         let m = build(&r, &[]).unwrap();
         let v = rels(&m);
-        for want in [".env", "src/x.rs", "solto.txt", "build/fica", ".git/HEAD"] { assert!(v.contains(&want.to_string()), "falta {want}: {v:?}"); }
+        for want in [".env", "src/x.rs", "solto.txt", "build/fica", "src/build/fica", ".git/HEAD"] { assert!(v.contains(&want.to_string()), "falta {want}: {v:?}"); }
+        assert!(!v.iter().any(|p| p.starts_with("android/app/build")), "{v:?}");
         assert!(v.iter().all(|p| !p.starts_with("target") && !p.contains("node_modules") && !p.starts_with(".gradle") && !p.starts_with("android/build") && !p.starts_with(".expo") && !p.starts_with(".next") && !p.contains("__pycache__") && !p.starts_with(".venv") && !p.starts_with("dist/")), "{v:?}");
         let ex: Vec<_> = m.excluded.iter().map(|e| e.0.as_str()).collect();
         assert!(ex.contains(&"target") && ex.contains(&"a/node_modules") && ex.contains(&"android/build") && ex.contains(&"dist"), "{ex:?}");
