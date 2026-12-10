@@ -1,6 +1,6 @@
 # 056 — Troca atômica no destino com diário e backup
 
-**Status:** Aberto
+**Status:** Fechado (Resolvido)
 **Origem:** Ticket 053, `docs/planos/PLANO-migracao-projeto.md`.
 **Tipo:** task
 **Blocked by:** 054
