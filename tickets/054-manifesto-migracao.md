@@ -1,6 +1,6 @@
 # 054 — Manifesto da migração
 
-**Status:** Aberto
+**Status:** Fechado (Resolvido)
 **Origem:** Ticket 053, `docs/planos/PLANO-migracao-projeto.md`.
 **Tipo:** task
 
