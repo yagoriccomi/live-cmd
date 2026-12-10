@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     fn ag(conn: &str, sid: &str, cwd: Option<&str>, used: u64) -> Agent {
-        Agent { conn: conn.into(), session_id: sid.into(), profile_id: "p".into(), agent: "claude".into(), args: String::new(), cwd: cwd.map(Into::into), label: format!("l-{sid}"), used_ms: used }
+        Agent { conn: conn.into(), session_id: sid.into(), profile_id: "p".into(), agent: "claude".into(), args: String::new(), cwd: cwd.map(Into::into), label: format!("l-{sid}"), used_ms: used, chat_id: None }
     }
 
     #[test]

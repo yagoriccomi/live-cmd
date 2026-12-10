@@ -297,7 +297,7 @@ pub fn term_create(app: AppHandle, conn: String, profile_id: String, label: Stri
     // Neste PC quem grava é o host (`appdata::AppProvider::agent_started`), para valer também para o celular;
     // aqui só as sessões em PC remoto, que o host de lá não registra neste app.
     if let (Some(agent), Ok(dir), false) = (agent, settings::data_dir(), conn == LOCAL) {
-        let _ = agents::record(&dir, agents::Agent { conn, session_id: sid.clone(), profile_id, agent, args: args.unwrap_or_default(), cwd, label, used_ms: 0 });
+        let _ = agents::record(&dir, agents::Agent { conn, session_id: sid.clone(), profile_id, agent, args: args.unwrap_or_default(), cwd, label, used_ms: 0, chat_id: None });
     }
     Ok(sid)
 }

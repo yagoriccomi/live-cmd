@@ -23,6 +23,8 @@ pub struct Agent {
     #[serde(default)] pub cwd: Option<String>,
     #[serde(default)] pub label: String,
     #[serde(default)] pub used_ms: u64,
+    /// Id da conversa do OpenClaude (`<id>.jsonl`), detectado depois do spawn (D3 da migração).
+    #[serde(default)] pub chat_id: Option<String>,
 }
 
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
@@ -93,6 +95,11 @@ pub fn save_default(dir: &Path, d: AiDefault) -> Result<AiDefault, String> {
     Ok(d)
 }
 
+/// Associa a conversa do OpenClaude à sessão, sem mexer em `used_ms`.
+pub fn set_chat_id(dir: &Path, conn: &str, sid: &str, chat: &str) -> Result<(), String> {
+    edit(dir, |l| l.iter_mut().filter(|x| x.conn == conn && x.session_id == sid).for_each(|x| x.chat_id = Some(chat.into())))
+}
+
 pub fn remove_entry(dir: &Path, conn: &str, sid: &str) -> Result<(), String> {
     edit(dir, |l| l.retain(|x| !(x.conn == conn && x.session_id == sid)))
 }
@@ -102,7 +109,7 @@ mod tests {
     use super::*;
 
     fn ag(conn: &str, sid: &str, cwd: Option<&str>, used: u64) -> Agent {
-        Agent { conn: conn.into(), session_id: sid.into(), profile_id: "p".into(), agent: "claude".into(), args: String::new(), cwd: cwd.map(Into::into), label: format!("l-{sid}"), used_ms: used }
+        Agent { conn: conn.into(), session_id: sid.into(), profile_id: "p".into(), agent: "claude".into(), args: String::new(), cwd: cwd.map(Into::into), label: format!("l-{sid}"), used_ms: used, chat_id: None }
     }
 
     #[test]
@@ -121,6 +128,18 @@ mod tests {
         assert_eq!(read(&d).iter().map(|a| a.session_id.as_str()).collect::<Vec<_>>(), ["b"]);
         std::fs::write(d.join(FILE), "{").unwrap();
         assert!(read(&d).is_empty(), "arquivo ilegível vira lista vazia");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn set_chat_id_keeps_used() {
+        let d = std::env::temp_dir().join(format!("lc-agents-chat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        record(&d, ag("c", "s1", None, 0)).unwrap();
+        let used = read(&d)[0].used_ms;
+        set_chat_id(&d, "c", "s1", "abc").unwrap();
+        let a = &read(&d)[0];
+        assert_eq!((a.chat_id.as_deref(), a.used_ms), (Some("abc"), used));
         let _ = std::fs::remove_dir_all(d);
     }
 }

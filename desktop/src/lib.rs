@@ -4,6 +4,7 @@ mod client;
 mod conpty;
 pub mod appdata;
 pub mod extras;
+pub mod migr_chat;
 pub mod ipc;
 mod files;
 pub mod migr;

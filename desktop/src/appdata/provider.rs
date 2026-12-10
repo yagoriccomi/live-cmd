@@ -96,6 +96,18 @@ fn uuid_str(b: &[u8; 16]) -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
+/// D3: acha o `.jsonl` que o OpenClaude cria depois do spawn e grava o id na entrada do agente.
+// ponytail: espera até 60 s; conversa criada depois disso (prompt demorado) fica sem id. Subir o prazo se acontecer.
+fn watch_chat(dir: std::path::PathBuf, sid: String, cwd: Option<String>) {
+    let (Some(cwd), Some(home)) = (cwd, std::env::var_os("USERPROFILE")) else { return };
+    let chats = std::path::Path::new(&home).join(".openclaude/projects").join(crate::migr_chat::encode_path(&cwd));
+    let before = crate::migr_chat::list_sessions(&chats);
+    std::thread::spawn(move || for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if let Some(id) = crate::migr_chat::new_session(&chats, &before) { let _ = agents::set_chat_id(&dir, LOCAL, &sid, &id); return; }
+    });
+}
+
 impl Provider for AppProvider {
     /// Registro da tela Agentes (`agents.json`), só das sessões deste PC (conexão local).
     fn saved_agents(&self) -> Vec<Agent> {
@@ -109,8 +121,9 @@ impl Provider for AppProvider {
     fn agent_started(&self, a: &Agent) {
         let _ = agents::record(&self.dir, agents::Agent {
             conn: LOCAL.into(), session_id: uuid_str(&a.session_id), profile_id: a.profile_id.clone().unwrap_or_default(),
-            agent: a.agent.clone(), args: a.args.clone(), cwd: a.cwd.clone(), label: a.label.clone(), used_ms: 0,
+            agent: a.agent.clone(), args: a.args.clone(), cwd: a.cwd.clone(), label: a.label.clone(), used_ms: 0, chat_id: None,
         });
+        if a.agent == "openclaude" { watch_chat(self.dir.clone(), uuid_str(&a.session_id), a.cwd.clone()); }
     }
 
     fn agent_removed(&self, session_id: &[u8; 16]) { let _ = agents::remove_entry(&self.dir, LOCAL, &uuid_str(session_id)); }
@@ -254,7 +267,7 @@ mod tests {
     #[test]
     fn agentes_so_deste_pc() {
         let d = tmp("agentes");
-        let a = |conn: &str, sid: &str| agents::Agent { conn: conn.into(), session_id: sid.into(), profile_id: "pwsh".into(), agent: "claude".into(), args: "--model opus".into(), cwd: Some(r"C:\p".into()), label: "p · claude".into(), used_ms: 0 };
+        let a = |conn: &str, sid: &str| agents::Agent { conn: conn.into(), session_id: sid.into(), profile_id: "pwsh".into(), agent: "claude".into(), args: "--model opus".into(), cwd: Some(r"C:\p".into()), label: "p · claude".into(), used_ms: 0, chat_id: None };
         agents::record(&d, a("local", "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e")).unwrap();
         agents::record(&d, a("pc2", "1f1e2d3c-4b5a-4968-8778-695a4b3c2d1e")).unwrap();
         agents::record(&d, a("local", "id-ruim")).unwrap();
