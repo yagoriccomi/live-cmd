@@ -98,7 +98,13 @@ fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after
             for i in 0.. {
                 let c = if i == 0 { b.clone() } else { sibling(&b, &format!(".{i}")) };
                 if !c.exists() { free = Some(c); break }
-                if fs::read(&c).ok() == fs::read(&dst).ok() { free = None; break } // cópia idêntica já guardada
+                if same(&c, &dst) { free = None; break } // cópia idêntica já guardada
+            }
+            // `Backup` sempre tira do destino; com cópia idêntica guardada, remover não perde nada.
+            if free.is_none() && step == "Backup" {
+                if stop_after == Some(n) { return Ok(bk) }
+                fs::remove_file(&dst)?;
+                n += 1;
             }
             if let Some(to) = free {
                 if stop_after == Some(n) { return Ok(bk) }
@@ -120,16 +126,33 @@ fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after
     Ok(bk)
 }
 
+/// Compara tamanho e depois blocos de 64 KiB: não carrega o arquivo inteiro.
+fn same(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() { return false }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let (mut ba, mut bb) = (vec![0u8; 65_536], vec![0u8; 65_536]);
+    loop {
+        let Ok(n) = fa.read(&mut ba) else { return false };
+        if n == 0 { return true }
+        if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] { return false }
+    }
+}
+
 /// Ao abrir: conclui para a frente toda migração com diário sem `done`.
 pub fn resume_all(root: &Path) -> io::Result<()> {
     let Ok(rd) = fs::read_dir(sibling(root, ".live-cmd-migr")) else { return Ok(()) };
+    // Uma migração com diário ilegível não trava as outras; nada dela é apagado (diário, staging e backup ficam).
+    let mut errs = Vec::new();
     for e in rd.flatten() {
+        let id = e.file_name().to_string_lossy().into_owned();
         let j = fs::read_to_string(e.path().join("journal.jsonl")).unwrap_or_default();
         if !j.is_empty() && !j.lines().last().unwrap_or_default().contains("\"done\"") {
-            run(root, &e.file_name().to_string_lossy(), None, None)?;
+            if let Err(err) = run(root, &id, None, None) { errs.push(format!("{id}: {err}")); }
         }
     }
-    Ok(())
+    if errs.is_empty() { Ok(()) } else { Err(io::Error::other(errs.join("; "))) }
 }
 
 /// U6. Caminho diferente: reescreve `.git/worktrees/*/gitdir` e o arquivo `.git` de cada worktree.
@@ -158,6 +181,8 @@ pub fn prune_backups(root: &Path, days: u64, now: SystemTime) -> io::Result<()> 
     for e in rd.flatten() {
         if !e.file_type().is_ok_and(|t| t.is_dir()) { continue }
         let n = e.file_name().to_string_lossy().into_owned();
+        // Corte no meio de um caractere (nome acentuado): não é stamp.
+        if !n.is_char_boundary(n.len().min(17)) { continue }
         let (head, tail) = n.split_at(n.len().min(17));
         let is_stamp = head.len() == 17
             && head.bytes().enumerate().all(|(i, b)| match i { 4 | 7 => b == b'-', 10 => b == b'_', _ => b.is_ascii_digit() })
@@ -334,6 +359,53 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("c")).unwrap(), "A_NEW");
         assert_eq!(fs::read_to_string(bkb.join("c")).unwrap(), "orig");
         assert_eq!(fs::read_to_string(bka.join("c")).unwrap(), "B_NEW");
+    }
+
+    #[test]
+    fn d1_prune_nao_entra_em_panico_com_nome_acentuado() {
+        let root = tmp("acento");
+        let bk = sibling(&root, ".live-cmd-backup");
+        put(&bk.join("aaaaaaaaaaaaaaaaé"), "f", "x");
+        prune_backups(&root, 30, UNIX_EPOCH + Duration::from_secs(1_796_774_400)).unwrap();
+        assert!(bk.join("aaaaaaaaaaaaaaaaé").exists());
+    }
+
+    #[test]
+    fn d2_compara_em_blocos() {
+        let root = tmp("blocos");
+        let big = "x".repeat(200_000);
+        put(&root, "a", &big); put(&root, "b", &big);
+        put(&root, "c", &format!("{}y", &big[1..]));
+        put(&root, "d", "x");
+        assert!(same(&root.join("a"), &root.join("b")));
+        assert!(!same(&root.join("a"), &root.join("c")));
+        assert!(!same(&root.join("a"), &root.join("d")));
+        assert!(!same(&root.join("a"), &root.join("nao-existe")));
+    }
+
+    #[test]
+    fn d3_diario_cortado_nao_impede_as_outras() {
+        let (root, steps) = cenario("cortado");
+        run(&root, "m1", Some((&steps, "2026-12-09_120000")), Some(1)).unwrap();
+        put(&migr_dir(&root, "m0"), "journal.jsonl", "{\"op\":\"pla");
+        put(&staging(&root, "m0"), "f", "guardado");
+        let err = resume_all(&root).unwrap_err().to_string();
+        assert!(err.contains("m0"), "{err}");
+        confere(&root, &sibling(&root, ".live-cmd-backup").join("2026-12-09_120000"));
+        assert_eq!(fs::read_to_string(migr_dir(&root, "m0").join("journal.jsonl")).unwrap(), "{\"op\":\"pla");
+        assert_eq!(fs::read_to_string(staging(&root, "m0").join("f")).unwrap(), "guardado");
+    }
+
+    #[test]
+    fn d4_backup_tira_do_destino_arquivo_identico_recriado() {
+        let root = tmp("ident");
+        put(&root, "z", "Z");
+        let s = vec![("z".to_string(), Step::Backup)];
+        let bk = run(&root, "m1", Some((&s, "2026-12-09_120000")), Some(1)).unwrap();
+        put(&root, "z", "Z");
+        resume_all(&root).unwrap();
+        assert!(!root.join("z").exists());
+        assert_eq!(fs::read_to_string(bk.join("z")).unwrap(), "Z");
     }
 
     #[test]
