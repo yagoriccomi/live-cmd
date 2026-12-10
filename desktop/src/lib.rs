@@ -8,6 +8,7 @@ pub mod migr_chat;
 pub mod ipc;
 mod files;
 pub mod migr;
+pub mod migr_apply;
 mod proto;
 mod screen;
 mod session;

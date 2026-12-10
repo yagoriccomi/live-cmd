@@ -1,0 +1,244 @@
+//! Troca atômica no destino (ticket 056): plano, diário com fsync, backup e retomada para a frente.
+use crate::migr::Entry;
+use serde_json::{json, Value};
+use std::{fs, io, io::Write, path::{Path, PathBuf}, time::SystemTime};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step { Skip, BackupPlace, Place, Backup }
+
+/// Pasta irmã da raiz: `<raiz><suffix>` (mesmo volume, para `rename`).
+pub fn sibling(root: &Path, suffix: &str) -> PathBuf {
+    let mut s = root.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+pub fn migr_dir(root: &Path, id: &str) -> PathBuf { sibling(root, ".live-cmd-migr").join(id) }
+pub fn staging(root: &Path, id: &str) -> PathBuf { migr_dir(root, id).join("staging") }
+
+/// U4. `dest` vem de `migr::build` no destino (já sem pastas de build e links).
+pub fn plan(manifest: &[Entry], dest: &[Entry]) -> Vec<(String, Step)> {
+    use std::collections::BTreeMap;
+    let d: BTreeMap<_, _> = dest.iter().map(|e| (e.rel_path.as_str(), e.sha256.as_str())).collect();
+    let m: BTreeMap<_, _> = manifest.iter().map(|e| (e.rel_path.as_str(), e.sha256.as_str())).collect();
+    let mut out: Vec<_> = m.iter().map(|(r, sha)| (r.to_string(), match d.get(r) {
+        Some(x) if x == sha => Step::Skip,
+        Some(_) => Step::BackupPlace,
+        None => Step::Place,
+    })).collect();
+    out.extend(d.keys().filter(|r| !m.contains_key(*r)).map(|r| (r.to_string(), Step::Backup)));
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// `AAAA-MM-DD_HHMMSS` em UTC.
+pub fn stamp(t: SystemTime) -> String {
+    let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (y, mo, d) = civil(s / 86_400);
+    format!("{y:04}-{mo:02}-{d:02}_{:02}{:02}{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
+}
+
+/// Dias desde 1970 para (ano, mês, dia) — algoritmo de Howard Hinnant.
+fn civil(z: u64) -> (u64, u64, u64) {
+    let z = z + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (era * 400 + yoe + (m <= 2) as u64, m, d)
+}
+
+/// Grava o plano no diário e executa a troca até o fim.
+pub fn apply(root: &Path, id: &str, steps: &[(String, Step)], stamp: &str) -> io::Result<PathBuf> {
+    run(root, id, Some((steps, stamp)), None)
+}
+
+/// Núcleo: `new` grava o plano; `stop_after` simula queda após k passos executados.
+fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after: Option<usize>) -> io::Result<PathBuf> {
+    let dir = migr_dir(root, id);
+    let jp = dir.join("journal.jsonl");
+    fs::create_dir_all(&dir)?;
+    let mut j = fs::OpenOptions::new().create(true).append(true).open(&jp)?;
+    let mut log = |v: Value| -> io::Result<()> { writeln!(j, "{v}")?; j.sync_all() };
+    if let Some((steps, stamp)) = new {
+        let s: Vec<_> = steps.iter().map(|(r, st)| json!([r, format!("{st:?}")])).collect();
+        log(json!({"op": "plan", "stamp": stamp, "steps": s}))?;
+    }
+    let plan: Value = fs::read_to_string(&jp)?.lines().next().and_then(|l| serde_json::from_str(l).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "diário sem plano"))?;
+    let bk = sibling(root, ".live-cmd-backup").join(plan["stamp"].as_str().unwrap_or("sem-data"));
+    let st = staging(root, id);
+    let mv = |from: &Path, to: &Path| -> io::Result<()> {
+        if let Some(p) = to.parent() { fs::create_dir_all(p)?; }
+        fs::rename(from, to)
+    };
+    let mut n = 0;
+    // Cada operação é idempotente pelo estado do disco; reexecutar o plano inteiro conclui para a frente.
+    for s in plan["steps"].as_array().into_iter().flatten() {
+        let (rel, step) = (s[0].as_str().unwrap_or_default(), s[1].as_str().unwrap_or_default());
+        let (dst, b, from) = (root.join(rel), bk.join(rel), st.join(rel));
+        if matches!(step, "BackupPlace" | "Backup") && dst.exists() && !b.exists() {
+            if stop_after == Some(n) { return Ok(bk) }
+            log(json!({"op": "backup", "rel": rel}))?;
+            mv(&dst, &b)?;
+            n += 1;
+        }
+        if matches!(step, "BackupPlace" | "Place") && from.exists() {
+            if stop_after == Some(n) { return Ok(bk) }
+            log(json!({"op": "place", "rel": rel}))?;
+            mv(&from, &dst)?;
+            n += 1;
+        }
+    }
+    if stop_after == Some(n) { return Ok(bk) }
+    log(json!({"op": "done"}))?;
+    if st.exists() { fs::remove_dir_all(&st)?; }
+    Ok(bk)
+}
+
+/// Ao abrir: conclui para a frente toda migração com diário sem `done`.
+pub fn resume_all(root: &Path) -> io::Result<()> {
+    let Ok(rd) = fs::read_dir(sibling(root, ".live-cmd-migr")) else { return Ok(()) };
+    for e in rd.flatten() {
+        let j = fs::read_to_string(e.path().join("journal.jsonl")).unwrap_or_default();
+        if !j.is_empty() && !j.lines().last().unwrap_or_default().contains("\"done\"") {
+            run(root, &e.file_name().to_string_lossy(), None, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// U6. Caminho diferente: reescreve `.git/worktrees/*/gitdir` e o arquivo `.git` de cada worktree.
+pub fn rewrite_worktrees(root: &Path, old_root: &Path) -> io::Result<()> {
+    let (old, new) = (old_root.to_string_lossy().replace('\\', "/"), root.to_string_lossy().replace('\\', "/"));
+    let Ok(rd) = fs::read_dir(root.join(".git/worktrees")) else { return Ok(()) };
+    for e in rd.flatten() {
+        let g = e.path().join("gitdir");
+        let Ok(t) = fs::read_to_string(&g) else { continue };
+        let t = t.replace('\\', "/");
+        let Some(rest) = t.strip_prefix(&old) else { continue };
+        fs::write(&g, format!("{new}{rest}"))?;
+        // `rest` = `/<rel>/.git\n`: o arquivo `.git` da worktree aponta de volta para esta pasta.
+        let wt = root.join(rest.trim().trim_start_matches('/'));
+        let back = format!("{new}/.git/worktrees/{}", e.file_name().to_string_lossy());
+        if wt.is_file() { fs::write(&wt, format!("gitdir: {back}\n"))?; }
+    }
+    Ok(())
+}
+
+/// U10 (D5). Apaga só pastas de `<raiz>.live-cmd-backup/` com nome de data mais velho que `days`.
+pub fn prune_backups(root: &Path, days: u64, now: SystemTime) -> io::Result<()> {
+    let limit = stamp(now - std::time::Duration::from_secs(days * 86_400));
+    let Ok(rd) = fs::read_dir(sibling(root, ".live-cmd-backup")) else { return Ok(()) };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let is_stamp = n.len() == 17 && n.bytes().enumerate().all(|(i, b)| match i { 4 | 7 => b == b'-', 10 => b == b'_', _ => b.is_ascii_digit() });
+        // Nome em formato fixo ordena como data: comparação de texto basta.
+        if is_stamp && n < limit { fs::remove_dir_all(e.path())?; }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("migrap-{name}-{}", std::process::id()));
+        for s in ["", ".live-cmd-migr", ".live-cmd-backup"] { let _ = fs::remove_dir_all(sibling(&p, s)); }
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+    fn put(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    fn e(rel: &str, sha: &str) -> Entry { Entry { rel_path: rel.into(), size_bytes: 0, sha256: sha.into(), mtime_ms: 0 } }
+
+    #[test]
+    fn u4_plano_de_troca() {
+        let m = [e("a", "1"), e("b", "2"), e("c", "3")];
+        let d = [e("a", "1"), e("b", "X"), e("z", "9")];
+        let p = plan(&m, &d);
+        assert_eq!(p, vec![
+            ("a".into(), Step::Skip), ("b".into(), Step::BackupPlace),
+            ("c".into(), Step::Place), ("z".into(), Step::Backup),
+        ]);
+    }
+
+    /// Cenário: destino com `a` igual, `b` alterado, `z` removido, `target/` de build; staging com `b` e `c`.
+    fn cenario(name: &str) -> (PathBuf, Vec<(String, Step)>) {
+        let root = tmp(name);
+        put(&root, "a", "A"); put(&root, "sub/b", "velho"); put(&root, "z", "Z"); put(&root, "target/x", "build");
+        let st = staging(&root, "m1");
+        put(&st, "sub/b", "novo"); put(&st, "c/d", "C");
+        let steps = vec![
+            ("a".into(), Step::Skip), ("sub/b".into(), Step::BackupPlace),
+            ("c/d".into(), Step::Place), ("z".into(), Step::Backup),
+        ];
+        (root, steps)
+    }
+    fn confere(root: &Path, bk: &Path) {
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "A");
+        assert_eq!(fs::read_to_string(root.join("sub/b")).unwrap(), "novo");
+        assert_eq!(fs::read_to_string(root.join("c/d")).unwrap(), "C");
+        assert!(!root.join("z").exists());
+        assert_eq!(fs::read_to_string(root.join("target/x")).unwrap(), "build");
+        assert_eq!(fs::read_to_string(bk.join("sub/b")).unwrap(), "velho");
+        assert_eq!(fs::read_to_string(bk.join("z")).unwrap(), "Z");
+        assert!(!bk.join("a").exists());
+        assert!(!staging(root, "m1").exists());
+        let j = fs::read_to_string(migr_dir(root, "m1").join("journal.jsonl")).unwrap();
+        assert!(j.lines().last().unwrap().contains("\"done\""));
+    }
+
+    #[test]
+    fn troca_completa_move_e_nao_apaga() {
+        let (root, steps) = cenario("full");
+        let bk = apply(&root, "m1", &steps, "2026-12-09_120000").unwrap();
+        assert_eq!(bk, sibling(&root, ".live-cmd-backup").join("2026-12-09_120000"));
+        confere(&root, &bk);
+    }
+
+    #[test]
+    fn u5_interrompe_apos_cada_passo_e_retoma() {
+        for k in 0..=4 {
+            let (root, steps) = cenario(&format!("int{k}"));
+            run(&root, "m1", Some((&steps, "2026-12-09_120000")), Some(k)).unwrap();
+            assert!(!fs::read_to_string(migr_dir(&root, "m1").join("journal.jsonl")).unwrap().contains("\"done\""));
+            resume_all(&root).unwrap();
+            confere(&root, &sibling(&root, ".live-cmd-backup").join("2026-12-09_120000"));
+            resume_all(&root).unwrap(); // idempotente
+        }
+    }
+
+    #[test]
+    fn u6_reescreve_ponteiros_de_worktree() {
+        let root = tmp("wt");
+        let old = Path::new("S:/Velho/proj");
+        put(&root, ".git/worktrees/x/gitdir", "S:/Velho/proj/.openclaude/worktrees/x/.git\n");
+        put(&root, ".openclaude/worktrees/x/.git", "gitdir: S:/Velho/proj/.git/worktrees/x\n");
+        rewrite_worktrees(&root, old).unwrap();
+        let r = root.to_string_lossy().replace('\\', "/");
+        assert_eq!(fs::read_to_string(root.join(".git/worktrees/x/gitdir")).unwrap(), format!("{r}/.openclaude/worktrees/x/.git\n"));
+        assert_eq!(fs::read_to_string(root.join(".openclaude/worktrees/x/.git")).unwrap(), format!("gitdir: {r}/.git/worktrees/x\n"));
+    }
+
+    #[test]
+    fn u10_limpa_backup_mais_velho_que_30_dias() {
+        let root = tmp("prune");
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_774_400); // 2026-12-09 00:00 UTC
+        let day = Duration::from_secs(86_400);
+        let bk = sibling(&root, ".live-cmd-backup");
+        for d in [31, 29] { put(&bk.join(stamp(now - day * d)), "f", "x"); }
+        put(&bk, "outra-coisa/f", "x");
+        prune_backups(&root, 30, now).unwrap();
+        assert!(!bk.join(stamp(now - day * 31)).exists());
+        assert!(bk.join(stamp(now - day * 29)).exists());
+        assert!(bk.join("outra-coisa").exists());
+        assert_eq!(stamp(now), "2026-12-09_000000");
+    }
+}
