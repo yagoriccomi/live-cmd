@@ -65,9 +65,14 @@ fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after
         // Duas migrações no mesmo segundo: sufixo `-2`, `-3`... para não misturar backups.
         let base = sibling(root, ".live-cmd-backup");
         let mut stamp = stamp.to_string();
+        // A pasta é criada (reservada) antes de gravar o plano: queda entre os dois não deixa outro diário pegar o mesmo stamp.
+        fs::create_dir_all(&base)?;
         for i in 2.. {
-            if !base.join(&stamp).exists() { break }
-            stamp = format!("{}-{i}", &stamp[..stamp.len().min(17)]);
+            match fs::create_dir(base.join(&stamp)) {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => stamp = format!("{}-{i}", &stamp[..stamp.len().min(17)]),
+                Err(e) => return Err(e),
+            }
         }
         let s: Vec<_> = steps.iter().map(|(r, st)| json!([r, format!("{st:?}")])).collect();
         log(json!({"op": "plan", "stamp": stamp, "steps": s}))?;
@@ -86,12 +91,21 @@ fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after
         let (rel, step) = (s[0].as_str().unwrap_or_default(), s[1].as_str().unwrap_or_default());
         let (dst, b, from) = (root.join(rel), bk.join(rel), st.join(rel));
         // `Place` com o arquivo ainda no staging: o que está no destino é do usuário, não nosso; vai para o backup.
-        let backup = matches!(step, "BackupPlace" | "Backup") || (step == "Place" && from.exists());
-        if backup && dst.exists() && !b.exists() {
-            if stop_after == Some(n) { return Ok(bk) }
-            log(json!({"op": "backup", "rel": rel}))?;
-            mv(&dst, &b)?;
-            n += 1;
+        // Regra: nada do destino é sobrescrito sem ir antes ao backup. Arquivo recriado após um backup vai para `rel.1`, `rel.2`...
+        let backup = step == "Backup" || (matches!(step, "BackupPlace" | "Place") && from.exists());
+        if backup && dst.exists() {
+            let mut free = Some(b.clone());
+            for i in 0.. {
+                let c = if i == 0 { b.clone() } else { sibling(&b, &format!(".{i}")) };
+                if !c.exists() { free = Some(c); break }
+                if fs::read(&c).ok() == fs::read(&dst).ok() { free = None; break } // cópia idêntica já guardada
+            }
+            if let Some(to) = free {
+                if stop_after == Some(n) { return Ok(bk) }
+                log(json!({"op": "backup", "rel": rel}))?;
+                mv(&dst, &to)?;
+                n += 1;
+            }
         }
         if matches!(step, "BackupPlace" | "Place") && from.exists() {
             if stop_after == Some(n) { return Ok(bk) }
@@ -289,6 +303,37 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_796_774_400 + 40 * 86_400);
         prune_backups(&root, 30, now).unwrap();
         assert!(!b1.exists() && !b2.exists());
+    }
+
+    #[test]
+    fn r3_arquivo_recriado_apos_backup_tambem_vai_para_o_backup() {
+        let root = tmp("r3");
+        put(&root, "c", "do usuario");
+        put(&staging(&root, "m1"), "c", "novo");
+        let steps = vec![("c".to_string(), Step::Place)];
+        let bk = run(&root, "m1", Some((&steps, "2026-12-09_120000")), Some(1)).unwrap();
+        put(&root, "c", "USER2");
+        resume_all(&root).unwrap();
+        assert_eq!(fs::read_to_string(root.join("c")).unwrap(), "novo");
+        assert_eq!(fs::read_to_string(bk.join("c")).unwrap(), "do usuario");
+        assert_eq!(fs::read_to_string(bk.join("c.1")).unwrap(), "USER2");
+    }
+
+    #[test]
+    fn r7_stamp_reservado_ao_gravar_o_plano() {
+        let root = tmp("r7");
+        put(&root, "c", "orig");
+        put(&staging(&root, "a"), "c", "A_NEW");
+        let sa = vec![("c".to_string(), Step::Place)];
+        let bka = run(&root, "a", Some((&sa, "2026-12-09_120000")), Some(0)).unwrap();
+        put(&staging(&root, "b"), "c", "B_NEW");
+        let sb = vec![("c".to_string(), Step::BackupPlace)];
+        let bkb = apply(&root, "b", &sb, "2026-12-09_120000").unwrap();
+        assert_ne!(bka, bkb);
+        resume_all(&root).unwrap();
+        assert_eq!(fs::read_to_string(root.join("c")).unwrap(), "A_NEW");
+        assert_eq!(fs::read_to_string(bkb.join("c")).unwrap(), "orig");
+        assert_eq!(fs::read_to_string(bka.join("c")).unwrap(), "B_NEW");
     }
 
     #[test]
