@@ -62,6 +62,13 @@ fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after
     let mut j = fs::OpenOptions::new().create(true).append(true).open(&jp)?;
     let mut log = |v: Value| -> io::Result<()> { writeln!(j, "{v}")?; j.sync_all() };
     if let Some((steps, stamp)) = new {
+        // Duas migrações no mesmo segundo: sufixo `-2`, `-3`... para não misturar backups.
+        let base = sibling(root, ".live-cmd-backup");
+        let mut stamp = stamp.to_string();
+        for i in 2.. {
+            if !base.join(&stamp).exists() { break }
+            stamp = format!("{}-{i}", &stamp[..stamp.len().min(17)]);
+        }
         let s: Vec<_> = steps.iter().map(|(r, st)| json!([r, format!("{st:?}")])).collect();
         log(json!({"op": "plan", "stamp": stamp, "steps": s}))?;
     }
@@ -78,7 +85,9 @@ fn run(root: &Path, id: &str, new: Option<(&[(String, Step)], &str)>, stop_after
     for s in plan["steps"].as_array().into_iter().flatten() {
         let (rel, step) = (s[0].as_str().unwrap_or_default(), s[1].as_str().unwrap_or_default());
         let (dst, b, from) = (root.join(rel), bk.join(rel), st.join(rel));
-        if matches!(step, "BackupPlace" | "Backup") && dst.exists() && !b.exists() {
+        // `Place` com o arquivo ainda no staging: o que está no destino é do usuário, não nosso; vai para o backup.
+        let backup = matches!(step, "BackupPlace" | "Backup") || (step == "Place" && from.exists());
+        if backup && dst.exists() && !b.exists() {
             if stop_after == Some(n) { return Ok(bk) }
             log(json!({"op": "backup", "rel": rel}))?;
             mv(&dst, &b)?;
@@ -131,13 +140,20 @@ pub fn rewrite_worktrees(root: &Path, old_root: &Path) -> io::Result<()> {
 pub fn prune_backups(root: &Path, days: u64, now: SystemTime) -> io::Result<()> {
     let limit = stamp(now - std::time::Duration::from_secs(days * 86_400));
     let Ok(rd) = fs::read_dir(sibling(root, ".live-cmd-backup")) else { return Ok(()) };
+    let mut errs = Vec::new();
     for e in rd.flatten() {
+        if !e.file_type().is_ok_and(|t| t.is_dir()) { continue }
         let n = e.file_name().to_string_lossy().into_owned();
-        let is_stamp = n.len() == 17 && n.bytes().enumerate().all(|(i, b)| match i { 4 | 7 => b == b'-', 10 => b == b'_', _ => b.is_ascii_digit() });
-        // Nome em formato fixo ordena como data: comparação de texto basta.
-        if is_stamp && n < limit { fs::remove_dir_all(e.path())?; }
+        let (head, tail) = n.split_at(n.len().min(17));
+        let is_stamp = head.len() == 17
+            && head.bytes().enumerate().all(|(i, b)| match i { 4 | 7 => b == b'-', 10 => b == b'_', _ => b.is_ascii_digit() })
+            && (tail.is_empty() || tail.strip_prefix('-').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())));
+        // Prefixo em formato fixo ordena como data: comparação de texto basta.
+        if is_stamp && head < limit.as_str() {
+            if let Err(err) = fs::remove_dir_all(e.path()) { errs.push(format!("{n}: {err}")); }
+        }
     }
-    Ok(())
+    if errs.is_empty() { Ok(()) } else { Err(io::Error::other(errs.join("; "))) }
 }
 
 #[cfg(test)]
@@ -240,5 +256,50 @@ mod tests {
         assert!(bk.join(stamp(now - day * 29)).exists());
         assert!(bk.join("outra-coisa").exists());
         assert_eq!(stamp(now), "2026-12-09_000000");
+    }
+
+    #[test]
+    fn place_sobre_arquivo_existente_faz_backup_e_retoma() {
+        for k in [None, Some(0), Some(1)] {
+            let root = tmp(&format!("placeex{k:?}"));
+            put(&root, "c", "do usuario");
+            put(&staging(&root, "m1"), "c", "novo");
+            let steps = vec![("c".to_string(), Step::Place)];
+            run(&root, "m1", Some((&steps, "2026-12-09_120000")), k).unwrap();
+            resume_all(&root).unwrap();
+            resume_all(&root).unwrap();
+            let bk = sibling(&root, ".live-cmd-backup").join("2026-12-09_120000");
+            assert_eq!(fs::read_to_string(root.join("c")).unwrap(), "novo");
+            assert_eq!(fs::read_to_string(bk.join("c")).unwrap(), "do usuario");
+        }
+    }
+
+    #[test]
+    fn duas_migracoes_no_mesmo_segundo_nao_se_sobrescrevem() {
+        let root = tmp("mesmoseg");
+        put(&root, "z", "primeiro");
+        let s = vec![("z".to_string(), Step::Backup)];
+        let b1 = apply(&root, "m1", &s, "2026-12-09_120000").unwrap();
+        put(&root, "z", "segundo");
+        let b2 = apply(&root, "m2", &s, "2026-12-09_120000").unwrap();
+        assert_ne!(b1, b2);
+        assert_eq!(fs::read_to_string(b1.join("z")).unwrap(), "primeiro");
+        assert_eq!(fs::read_to_string(b2.join("z")).unwrap(), "segundo");
+        // Sufixo continua reconhecido pela limpeza.
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_774_400 + 40 * 86_400);
+        prune_backups(&root, 30, now).unwrap();
+        assert!(!b1.exists() && !b2.exists());
+    }
+
+    #[test]
+    fn prune_ignora_arquivo_solto_e_continua() {
+        let root = tmp("solto");
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_774_400);
+        let bk = sibling(&root, ".live-cmd-backup");
+        put(&bk, "2020-01-01_000000", "arquivo solto");
+        put(&bk.join("2020-01-02_000000"), "f", "x");
+        prune_backups(&root, 30, now).unwrap();
+        assert!(bk.join("2020-01-01_000000").is_file());
+        assert!(!bk.join("2020-01-02_000000").exists());
     }
 }
