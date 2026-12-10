@@ -381,6 +381,12 @@ fn ask(text: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_ST
 fn quit(app: &AppHandle) {
     cancel(&app.state::<App>());
     term::shutdown(app);
+    exit_closing(app);
+}
+
+/// 016: fecha as janelas antes de sair; sem isso o WebView2 não grava o localStorage (ex.: `fold-side`).
+fn exit_closing(app: &AppHandle) {
+    for w in app.webview_windows().values() { let _ = w.destroy(); }
     app.exit(0);
 }
 
@@ -395,7 +401,7 @@ fn stop_terminals(app: &AppHandle) {
     cancel(&a);
     term::shutdown(app);
     if let Err(e) = a.svc.shutdown() { live_cmd_echo::hlog(&format!("app: encerrar terminais falhou ({e})")); }
-    app.exit(0);
+    exit_closing(app);
 }
 
 /// Bandeja: troca o daemon pelo desta versão sem fechar o app (o aviso de versão só aparece quando o daemon é antigo).
