@@ -11,5 +11,6 @@ Spec: `docs/planos/SPEC-migracao-projeto.md`. Função pura que varre a raiz e g
 ## Critérios de aceite
 
 - U1 da spec passa.
-- Worktree fora da raiz aparece em "não levadas".
+- U1b da spec passa. Lista fixa de exclusões (D1): `target`, `node_modules`, `.gradle`, `android/build`, `.expo`, `.next`, `__pycache__`, `.venv` e `dist` só quando ignorado pelo git. Sem configuração por projeto.
+- Worktree fora da raiz entra só se vier na lista explícita de raízes extras do chamador (subagente ativo, D2). As outras aparecem em "não levadas".
 - Teste vermelho antes do verde.

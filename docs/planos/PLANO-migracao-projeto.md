@@ -11,7 +11,7 @@
 
 - **Problema:** não há como levar um projeto inteiro (com `.git`, worktrees e não versionados) e o chat atual para outro PC e trazer de volta.
 - **Resultado:** a ação "Migrar projeto…" do app faz a ida e a volta pelo `file-channel`. Ela tem staging, troca atômica com diário e backup, e retoma depois de queda.
-- **Como validar:** `cargo test` em `desktop` (U1–U7, I1–I5), E2E da tela e roteiro S1–S5 entre dois PCs.
+- **Como validar:** `cargo test` em `desktop` (U1–U10, I1–I5), E2E da tela e roteiro S1–S5 entre dois PCs.
 
 ## 2. Fatias e ordem
 
@@ -35,13 +35,14 @@
 | P2 | A codificação da pasta do OpenClaude troca `:`, `\`, `/` e `.` por `-`. Ela foi conferida em `~/.openclaude/projects` (`S--Projetos-live-cmd`). | Ajustar a função em 055. A fixture pega o erro. |
 | P3 | O lote da C4 (1 lote ativo por conexão, 100 000 entradas, 64 GiB) comporta um projeto sem pastas de build. | Dividir a migração em vários lotes. |
 | P4 | Host antigo recusa o controle novo, e o cliente detecta pela cap `migrate`. | — |
+| P5 | Backups de migração são apagados após N = 30 dias (D5). | Trocar N quando o dono indicar. |
 
 ## 4. Fora do escopo
 
 - Mobile.
 - Sincronização contínua ou bidirecional automática. Cada viagem é uma ação.
-- Limpeza automática do backup (D5).
+- Lista de exclusões configurável por projeto (D1 escolheu lista fixa).
 
-## 5. Dúvidas que bloqueiam decisão
+## 5. Dúvidas
 
-Veja `docs/planos/DUVIDAS-migracao-projeto.md`. D1 e D4 afetam 054 e 058. Os demais tickets seguem com o padrão da spec até o dono responder.
+D1–D5 decididas em `answers/2026_12_10 migracao-projeto 053.md` (registro em `docs/planos/DUVIDAS-migracao-projeto.md`). Impacto: D1 e D2 em 054; D3 em 055 e 059; D4 em 055 e 058; D5 em 056.

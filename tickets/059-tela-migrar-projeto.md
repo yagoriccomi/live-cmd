@@ -7,7 +7,7 @@
 
 ## Escopo
 
-Spec: `docs/planos/SPEC-migracao-projeto.md`. Ação no menu do host emparelhado: direção (enviar para / trazer de), raiz, caminho igual ou outro, sessão do chat (escolha quando ambígua), motivo de recusa da pré-condição, progresso, cancelar, relatório com pasta de backup e comando de retomada. Par de caminhos guardado por host para a volta.
+Spec: `docs/planos/SPEC-migracao-projeto.md`. Ação no menu do host emparelhado: direção (enviar para / trazer de), raiz, caminho igual ou outro, sessão do chat (automática pelo id guardado ao abrir o agente, D3; escolha quando ambígua), motivo de recusa da pré-condição, progresso, cancelar, relatório com pasta de backup e comando de retomada. Par de caminhos guardado por host para a volta.
 
 ## Critérios de aceite
 

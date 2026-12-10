@@ -12,4 +12,5 @@ Spec: `docs/planos/SPEC-migracao-projeto.md`. Plano de troca (pular, backup+colo
 ## Critérios de aceite
 
 - U4, U5 e U6 da spec passam.
-- Nenhum arquivo do destino é apagado; só movido.
+- Nenhum arquivo do destino é apagado na troca; só movido.
+- U10 (D5): backups de migração com mais de N dias são apagados; N = 30 (premissa).
