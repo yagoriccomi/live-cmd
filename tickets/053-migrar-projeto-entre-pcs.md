@@ -16,7 +16,7 @@ Notas para a triage:
 
 - O OpenClaude grava as sessões em `~/.openclaude/projects/<pasta-codificada>/*.jsonl`. O nome da pasta deriva do caminho do projeto, por exemplo `S--Projetos-live-cmd`. Manter o mesmo caminho nos dois PCs permite retomar com `--resume`.
 - `target/`, `node_modules/` e as caches de build podem ser excluídos ou levados. Excluir reduz a cópia, mas obriga a recompilar.
-- Decidir na triage se é recurso do produto, usando a transferência de arquivos P2P do live-cmd, ou um script de desenvolvimento.
+- Decidido: recurso do live-cmd, sobre a transferência de arquivos P2P entre dispositivos emparelhados (`answers/2026_12_09 gerenciador-terminais-remoto 030.md`).
 
 ## Critérios de aceite
 
