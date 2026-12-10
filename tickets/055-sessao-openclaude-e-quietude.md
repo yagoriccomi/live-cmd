@@ -1,6 +1,6 @@
 # 055 — Sessão do OpenClaude e pré-condição de quietude
 
-**Status:** Aberto
+**Status:** Fechado (Resolvido)
 **Origem:** Ticket 053, `docs/planos/PLANO-migracao-projeto.md`.
 **Tipo:** task
 
