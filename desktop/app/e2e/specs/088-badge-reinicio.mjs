@@ -1,8 +1,11 @@
 // Badge manual sobrevive a "Reiniciar terminais" (daemon reinicia, sessões voltam de sessions.json).
 export default async (h) => {
-  if (!(await h.js(`return conns[LOCAL].sessions.length`))) await h.js(`newSession(LOCAL)`);
-  await h.until(`return conns[LOCAL].sessions.length && document.querySelector("#local-ul .badge-slot")`, 15000);
-  const sid = await h.js(`return conns[LOCAL].sessions.at(-1).session_id`);
+  // Sessão própria, do perfil atual: as herdadas de cenários anteriores podem ser de um perfil que o 063 apagou
+  // de profiles.json, e essas o host não recria ao reiniciar.
+  const before = await h.js(`return conns[LOCAL].sessions.map((s) => s.session_id)`);
+  await h.js(`newSession(LOCAL)`);
+  await h.until(`return conns[LOCAL].sessions.some((s) => !arguments[0].includes(s.session_id)) && document.querySelector("#local-ul .badge-slot")`, 15000, before);
+  const sid = await h.js(`return conns[LOCAL].sessions.find((s) => !arguments[0].includes(s.session_id)).session_id`, before);
   await h.js(`layoutOf(LOCAL).badge[arguments[0]] = "lock"; saveSideOrder(LOCAL); renderSidebar()`, sid);
   await h.until(`return invoke("term_layout_get", { conn: LOCAL }).then((l) => l?.badge?.[arguments[0]] === "lock")`, 5000, sid);
   await h.js(`invoke("daemon_restart").then(() => location.reload())`);

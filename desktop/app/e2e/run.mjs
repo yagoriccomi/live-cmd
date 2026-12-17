@@ -99,9 +99,14 @@ try {
         await invoke("term_close", { conn: LOCAL, sessionId: s.session_id }).catch(() => {});
       }
       await refresh(LOCAL);
-      return old.length;
-    })()`).catch(() => 0);
-    if (closed) await sleep(1500); // eventos de saída disparam outro refresh, que apagaria sessões falsas do cenário
+      return old.map((s) => s.session_id);
+    })()`).catch(() => []);
+    if (closed.length) {
+      // O card só some depois dos eventos de saída; um cenário que começa antes pega o card no meio da saída.
+      await h.until(`return arguments[0].every((sid) => !conns[LOCAL].sessions.some((s) => s.session_id === sid)
+        && !document.querySelector('#sidebar [data-key="' + LOCAL + '/' + sid + '"]'))`, 15000, closed);
+      await sleep(1500); // eventos de saída disparam outro refresh, que apagaria sessões falsas do cenário
+    }
     // msedgedriver às vezes perde o renderer no meio de `/actions` ("browser has closed the connection"):
     // sessão nova e uma segunda tentativa; a falha não derruba os cenários seguintes.
     for (let n = 1; ; n++) {

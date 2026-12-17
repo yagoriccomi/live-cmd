@@ -1,4 +1,10 @@
 export default async function (h) {
+  // Os cenários seguintes contam com o tamanho original da janela: devolve ao sair, passe ou falhe.
+  const { width: w0, height: h0 } = await h.wd('GET', '/window/rect');
+  try { await run(h); } finally { await h.wd('POST', '/window/rect', { width: w0, height: h0 }); }
+}
+
+async function run(h) {
   await h.click('#ssh-open');
   await h.click('#ssh-add');
   for (const [width,height] of [[1280,800],[640,480],[560,360]]) {
