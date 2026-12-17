@@ -1,0 +1,42 @@
+CHECKLIST DE TESTE - LOTE integra/lote-tickets (commits c069208..dfc8489)
+Branch: exec/fechamento-tickets-desktop
+
+ANTES DE TESTAR
+- O 064 e o 067 mudam o host. Reinicie o daemon live-cmd-termd com a build nova.
+- Reiniciar o daemon fecha os terminais abertos nele. Salve o que precisar antes.
+
+027 - Seleção com rolagem automática
+[ ] Gere um histórico longo: 1..300 | % { $_ }
+[ ] Arraste a seleção para cima, para fora do terminal, e pare o mouse. A tela rola e a seleção acompanha.
+[ ] Solte, cole e confira a primeira e a última linha.
+[ ] Repita arrastando para baixo.
+[ ] Repita no painel dividido.
+
+064 - Cópia de linha longa
+[ ] Imprima uma linha mais larga que o terminal, copie e cole. Deve vir como uma linha só.
+[ ] Desconecte, reconecte e copie de novo. Mesmo resultado.
+[ ] Imprima um separador ==== repetido, role a tela e copie. As linhas não podem se juntar.
+[ ] No celular, abra uma sessão com o app novo. App antigo não abre a sessão (esperado).
+
+067 - Aviso de espera no card
+[ ] Deixe um agente (Claude ou OpenClaude) parado num pedido de confirmação. O card local mostra o aviso sem abrir a sessão.
+[ ] Responda à confirmação. O aviso some.
+
+068 - Ícones dos agentes
+[ ] Troque o ícone de um agente. O terminal mostra o ícone novo, também depois de reconectar.
+[ ] Com o painel Agentes aberto, aperte Escape. O painel fecha e o foco continua no lugar.
+[ ] Esqueça um PC e pareie de novo. O ícone antigo não volta.
+
+031 - Explorador de arquivos
+[ ] Abra pelo botão "Arquivos..." na barra. Na primeira vez, abre na raiz Git do projeto.
+[ ] Numa pasta sem Git, abre na pasta atual da sessão.
+[ ] Navegue com Tab pelos campos e listas. O foco não fica preso.
+[ ] Reduza a janela até 560x360. Nada fica cortado.
+
+028 - Badges no celular
+[ ] Ponha um badge numa sessão pelo desktop. Ele aparece na lista de sessões do celular.
+[ ] Com host antigo, o celular conecta sem cair.
+
+058 - Nada a testar no app: a migração continua desabilitada.
+
+Resultado: anote OK ou FALHOU em cada item e mande de volta.

@@ -35,3 +35,13 @@ App dev da branch `exec/fechamento-tickets-desktop` (`desktop/app`, `cargo build
 Reprova em Configurações: há duas primárias visíveis ("Salvar agentes" e "Salvar perfis"). Falta decidir qual delas vira secundária, ou se cada seção conta como uma tela.
 
 **Fora do critério (para o 014):** `.btn-primary` com degradê (`style.css:262`) usa texto branco sobre a parada `#ff4fd8`, o que dá 2,85:1 (abaixo de 4,5). Badges "● feito" e "● padrão" medem 1,42:1, e "Cancelar" mede 4,14:1.
+
+## Candidata de correção (2026-12-10)
+
+Na worktree `agent-ad740d13`, a decisão de [salvar sem botão](../answers/2026_12_10%20gerenciador-terminais-remoto%20032.md) remove as duas ações de salvar. A verificação independente no Chromium isolado, com ponte simulada, confirmou edição e exclusão parcial de agentes, edição de perfis, preservação do rascunho após erro e recarga. Menor contraste medido nos quatro temas: **7,036:1**. Build, 43 testes Rust e 5 testes JS passaram na rechecagem.
+
+**Pendente:** WebView2 não foi iniciado porque o isolamento de rede não foi comprovado. Windows Sandbox não estava disponível e a consulta ao Hyper-V foi negada. Faltam a validação no WebView2, os prints de antes e depois e o aceite humano. A candidata não foi integrada; a ponte simulada não comprova persistência nativa.
+
+## Contraste no WebView2 real (2026-12-17)
+
+`ONLY=090 node run.mjs` em `desktop/app/e2e` (instância isolada do robô, spec `090-contraste-webview2.mjs`, cor e fundo efetivo por `getComputedStyle`) reprovou o mínimo de 4,5:1 em Configurações nos quatro temas. Pior par em todos: o status verde `#cfg-look-st` (`.card-st.ok`, "● padrão"/"● editado"), 1,419:1. Também abaixo: "Copiar tema" (Aurora 3,933; Magenta 3,938; Cosmo 2,783), "Salvar agentes"/"Salvar perfis" (Aurora 4,234; Cosmo 4,392), link "Ver logs" (Ametista 3,152; Magenta 4,221; Cosmo 4,481) e o subtítulo do tema no Cosmo (3,388). Cards da janela principal: pior par 10,066:1 no Aurora. Nos outros três temas, a coleta dos cards voltou vazia e precisa ser repetida. O método não lê os pixels do vidro: confirmar os pares reprovados pela captura do spec 014 antes de corrigir.

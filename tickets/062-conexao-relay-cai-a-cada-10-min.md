@@ -1,18 +1,22 @@
-# 062 — Conexão por relay cai a cada 10 minutos
+# 062 — Investigar quedas de conexão por relay
 
 **Status:** Aberto
 **Origem:** `host.log` do host em 2026-12-10, diagnóstico da queda entre os dois PCs.
 
 ## Contexto
 
-De 15:40 a 16:20, cada conexão com o "Escritório" usou o par ICE `host/relay` e terminou com `erro connection closed` cerca de 10 min depois de abrir. O cliente reconectou em seguida (`ready` → `DTLS conectado`). Às 16:41 o TURN (`turn.yagoriccomi.com.br`, 3478/5349) parou de responder e nenhuma conexão abriu mais (`handshake timeout`).
+De 15:40 a 16:20, o host registrou conexões com o "Escritório" pelo par ICE `host/relay`. Parte delas terminou com `connection closed` cerca de 10 min após abrir, seguida de reconexão. Às 16:41, as portas TURN 3478/5349 não responderam a partir deste PC. Também houve `handshake timeout`.
 
-Uma conexão por relay depende do TURN; sem caminho direto entre os PCs, a queda do TURN derruba a sessão. O defeito aqui é a queda periódica com o TURN no ar.
+Uma sessão que usa relay depende do TURN para encaminhar tráfego. A indisponibilidade observada às 16:41 não explica, por si só, as quedas anteriores. O host registra `connection closed` para os estados `Failed`, `Closed` e `Disconnected`; a mensagem não identifica a causa.
 
 ## Hipóteses
 
-- Allocation ou permission do TURN não renovada (lifetime padrão 600 s).
-- Credencial com prazo menor que o esperado, ou keepalive do canal sem efeito sobre o relay.
+- Falha na renovação da alocação ou das permissões TURN. O intervalo de 10 min não prova expiração: `webrtc` 0.21.1 tenta renovar uma alocação de 600 s após 300 s e renova permissões separadamente.
+- Fechamento iniciado pelo cliente ou perda de conectividade sem fechamento explícito.
+
+## Próxima coleta
+
+Correlacionar horários e estados ICE/DTLS no cliente e no host durante uma queda. Se disponíveis, comparar com os horários de renovação e erros do TURN. Não registrar credenciais.
 
 ## Critérios de aceite
 
