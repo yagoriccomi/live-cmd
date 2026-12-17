@@ -1,6 +1,46 @@
 //! Manifesto da migração de projeto (ticket 054, SPEC-migracao-projeto §Manifesto).
+//!
+//! A contenção de aprovação e staging (057) é verificada por `scripts/check-contencao-057.sh`.
 use serde_json::{json, Value};
 use std::{fs, io, path::{Path, PathBuf}};
+
+// Mantenha o protótipo fora do host até aprovação e staging terem isolamento
+// por handle ou por privilégio, inclusive durante a escrita C4.
+#[cfg(test)]
+fn approval(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::ffi::OsStrExt;
+
+    let root = root.canonicalize()?;
+    if !root.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a raiz de migração deve ser uma pasta"));
+    }
+    let mut key = Sha256::new();
+    key.update(peer);
+    for unit in root.as_os_str().encode_wide() {
+        key.update(unit.to_le_bytes());
+    }
+    let record = state.join("migration-approvals").join(format!("{:x}", key.finalize()));
+    Ok((root, record))
+}
+
+/// Apenas para a interface local. `state` é o diretório privado de estado do host.
+#[cfg(test)]
+pub fn approve_root_local(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<()> {
+    let (_, record) = approval(state, peer, root)?;
+    fs::create_dir_all(record)
+}
+
+#[cfg(test)]
+pub fn approved_root(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<PathBuf> {
+    let (root, record) = approval(state, peer, root)?;
+    match fs::symlink_metadata(record) {
+        Ok(m) if m.is_dir() && !is_link(&m) => Ok(root),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::PermissionDenied, "raiz não aprovada para este dispositivo")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(io::Error::new(io::ErrorKind::PermissionDenied, "raiz não aprovada para este dispositivo")),
+        Err(e) => Err(e),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry { pub rel_path: String, pub size_bytes: u64, pub sha256: String, pub mtime_ms: u64 }
@@ -167,6 +207,24 @@ mod tests {
         fs::create_dir_all(&p).unwrap();
         p
     }
+    #[test]
+    fn aprovacao_local_persiste_por_par_e_raiz_canonica() {
+        let base = tmp("057-aprovacao");
+        let state = base.join("state");
+        let root = base.join("destino");
+        let other = base.join("outra");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let peer = [7; 32];
+        assert_eq!(approved_root(&state, &peer, &root).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        approve_root_local(&state, &peer, &root).unwrap();
+        approve_root_local(&state, &peer, &root).unwrap();
+        assert_eq!(approved_root(&state, &peer, &root.join(".")).unwrap(), root.canonicalize().unwrap());
+        assert_eq!(approved_root(&state, &peer, &other).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(approved_root(&state, &[8; 32], &root).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        fs::remove_dir_all(base).unwrap();
+    }
+
     fn put(root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
