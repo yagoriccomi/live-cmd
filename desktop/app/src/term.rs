@@ -511,9 +511,14 @@ pub fn term_resize(app: AppHandle, conn: String, session_id: String, cols: u16, 
 }
 
 /// vt100 leva a tela ao fim no `set_size`; o banner encolhe o painel e não pode tirar o usuário do histórico.
+/// Ao crescer, o vt100 puxa linhas do histórico para o topo (xterm); o ConPTY não puxa e repinta a tela a partir
+/// da mesma linha, sobrescrevendo a puxada. Devolve-se ao histórico o que foi puxado (SU) e o cursor sobe junto.
 fn resize(vt: &mut vt100::Parser, rows: u16, cols: u16) {
     let off = vt.screen().scrollback();
+    let before = vt.screen().scrollback_len();
     vt.screen_mut().set_size(nz(rows), nz(cols));
+    let pulled = before.saturating_sub(vt.screen().scrollback_len());
+    if pulled > 0 && !vt.screen().alternate_screen() { vt.process(format!("\x1b[{pulled}S\x1b[{pulled}A").as_bytes()); }
     vt.screen_mut().set_scrollback(off);
 }
 
@@ -952,6 +957,20 @@ mod tests {
         assert_eq!(v.vt.screen().contents(), "abcde");
     }
 
+    /// ConPTY cresce a tela para baixo e a repinta inteira (`ESC[H` + linhas); o vt100 puxava
+    /// linhas do histórico para o topo e a repintura as sobrescrevia: sumia uma linha da saída.
+    #[test]
+    fn crescer_e_repintar_nao_perde_linha() {
+        let mut vt = parser(5, 10);
+        for i in 1..=12 { vt.process(format!("L{i}\r\n").as_bytes()); }
+        vt.process(b"P>");
+        resize(&mut vt, 4, 10);
+        resize(&mut vt, 5, 10);
+        vt.process(b"\x1b[HL10\x1b[K\r\nL11\x1b[K\r\nL12\x1b[K\r\nP>\x1b[K\r\n\x1b[K\x1b[4;3H");
+        let s = export(&mut vt, &[]);
+        assert!((1..=12).all(|i| s.lines().any(|l| l == format!("L{i}"))), "{s}");
+    }
+
     #[test]
     fn redimensionar_mantem_rolagem() {
         let mut vt = parser(4, 10);
@@ -992,3 +1011,4 @@ mod tests {
         assert_eq!(allowlist("wss://sig.example.com/x"), vec!["sig.example.com", "live-cmd-signaling.yago-riccomi-s.workers.dev"]);
     }
 }
+
