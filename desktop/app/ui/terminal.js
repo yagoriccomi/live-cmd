@@ -1563,7 +1563,8 @@ for (const s of [$("screen"), $("screen2")]) {
       }
       const r = s.getBoundingClientRect(), d = y < r.top ? y - r.top : y > r.bottom ? y - r.bottom : 0;
       if (d && t && ++n % 3 === 0) {
-        if (drag.focus == null) { drag.focus = drag.anchor; s.dataset.drag = "1"; drags[t.key] = drag; getSelection().removeAllRanges(); }
+        // O foco parte da linha da borda (topo ou base visível) e acompanha a rolagem, sem depender de mousemove.
+        if (drag.focus == null) { drag.focus = fromEnd(d < 0 ? r.top : r.bottom - 1); s.dataset.drag = "1"; drags[t.key] = drag; getSelection().removeAllRanges(); }
         const k = Math.min(1 + Math.floor(Math.abs(d) / 15), 10);
         drag.focus = Math.max(0, drag.focus + (d < 0 ? k : -k));
         invoke("term_scroll", { conn: t.conn, sessionId: t.sid, lines: d < 0 ? k : -k }).catch(() => {});
