@@ -36,7 +36,7 @@ function column(el, tab, mem, side) {
         li.innerHTML = `<span class="n"></span><span class="s">${e.dir ? "pasta" : size(e.size)}</span>`;
         li.querySelector(".n").textContent = (e.dir ? "📁 " : "") + e.name;
         const open = () => e.dir && c.load(c.join(e.name));
-        li.ondblclick = open; li.onkeydown = (k) => k.key === "Enter" && open();
+        li.ondblclick = open; li.onkeydown = (k) => { if (k.key === "Enter") open(); };
         li.ondragstart = (d) => { d.dataTransfer.setData("text/x-xfer", JSON.stringify({ side, path: c.join(e.name) })); };
         return li;
       }));
@@ -57,7 +57,7 @@ function column(el, tab, mem, side) {
     if (!n) return;
     try { await invoke("xfer_mkdir", { tab, path: c.join(n) }); c.load(c.path); } catch (e) { err.textContent = msg(e); }
   };
-  inp.onkeydown = (k) => k.key === "Enter" && c.load(inp.value.trim());
+  inp.onkeydown = (k) => { if (k.key === "Enter") c.load(inp.value.trim()); };
   drives.onchange = () => c.load(drives.value);
   // Raízes de unidade: só nas colunas deste PC (Windows). ponytail: sonda C..Z com xfer_list; comando próprio se ficar lento.
   if (tab.conn === "local" && !tab.ssh) {
@@ -78,7 +78,7 @@ function column(el, tab, mem, side) {
 const L = column($("L"), PC, "pc", "L");
 const R = column($("R"), X.tab, X.key, "R");
 L.load(null);
-invoke("xfer_last_dir", { hostKey: X.key }).catch(() => null).then((last) => R.load(X.start || last || null));
+invoke("xfer_last_dir", { hostKey: X.key }).catch(() => null).then((last) => R.load(last || X.start || null));
 
 // ---------- Fila e histórico ----------
 const jobs = new Map(); // job -> {name, state, done, total, error, col}

@@ -720,7 +720,7 @@ function cardMenu(conn, s, name, b, cwd, git) {
     ["Copiar caminho", cwd && (() => copy(cwd)), "", "⧉"],
     ["Copiar nome da branch", git?.branch && (() => copy(git.branch)), "", "⎇"],
     ["Iniciar agente aqui", () => newAi(conn, cwd), "", "🤖"],
-    ["Arquivos…", () => invoke("xfer_window", { tab: { conn, sid: s.session_id, ssh: sshOf({ conn, sid: s.session_id }) ?? null } }).catch((e) => banner(`Explorador indisponível: ${msg(e)}`, "err")), "", "🗂"],
+    ["Arquivos…", () => openFiles({ conn, sid: s.session_id }), "", "🗂"],
     "#Organizar",
     ["Mover para grupo…", () => { let n = 1; while (Object.values(L.group).includes("Grupo " + n)) n++; menu(b, [...groups.map((x) => [baseName(x) || x, () => move(x)]), ["Novo grupo", () => move("Grupo " + n)]]); }, "", "▤"],
     "#Perigo",
@@ -2056,7 +2056,17 @@ $("upd-go").onclick = async () => {
   try { await invoke("install_update"); } catch { $("upd-go").disabled = false; $("upd-t").textContent = "Não foi possível atualizar. Tente de novo."; }
 };
 
+function openFiles(t) {
+  if (!t?.sid) return;
+  // Pasta inicial = raiz git conhecida da sessão, senão a pasta atual; a última pasta salva vence em files.js.
+  // SSH: só a pasta remota do OSC 7 (s.cwd/s.git são da máquina local).
+  const k = t.conn + "/" + t.sid, s = conns[t.conn]?.sessions?.find((x) => x.session_id === t.sid);
+  const git = s?.ssh ? sshGit[k] : s?.git, cwd = dropCwds[k] || (s?.ssh ? null : s?.cwd);
+  return invoke("xfer_window", { tab: xferTab(t), start: git?.root || cwd || null }).catch((e) => banner(`Explorador indisponível: ${msg(e)}`, "err"));
+}
+
 // Barra superior própria (ticket 024): arraste/duplo clique/Snap via data-tauri-drag-region.
+$("tb-files").onclick = () => openFiles(target());
 (() => {
   const w = window.__TAURI__?.window?.getCurrentWindow?.();
   if (!w) return;

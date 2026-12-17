@@ -85,7 +85,7 @@ pub fn xfer_window(app: AppHandle, tab: Value, start: Option<String>) -> Result<
     if let Some(w) = app.get_webview_window(&label) { let _ = w.unminimize(); let _ = w.show(); return w.set_focus().map_err(|_| "IO_ERROR".into()) }
     let init = format!("window.XFER={};", json!({"tab":tab,"key":key,"start":start}));
     tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App("files.html".into()))
-        .title(format!("Arquivos… — {key}")).inner_size(1100.0, 720.0).min_inner_size(640.0, 420.0).center()
+        .title(format!("Arquivos… — {key}")).inner_size(1100.0, 720.0).min_inner_size(560.0, 360.0).center()
         .disable_drag_drop_handler().initialization_script(&init).build().map(drop).map_err(|_| "IO_ERROR".into())
 }
 
