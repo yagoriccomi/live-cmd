@@ -148,7 +148,8 @@ pub fn app_tag() -> String {
     let Ok(exe) = std::env::current_exe() else { return String::new() };
     let dir = exe.parent();
     match (dir.and_then(|d| d.file_name()), dir.and_then(|d| d.parent()).and_then(|d| d.file_name())) {
-        (Some(v), Some(p)) if p == "daemon" => v.to_string_lossy().into_owned(),
+        // `daemon` ou `daemon-<instância>` (LIVE_CMD_INSTANCE, ver app/src/daemon.rs root()).
+        (Some(v), Some(p)) if p == "daemon" || p.to_string_lossy().starts_with("daemon-") => v.to_string_lossy().into_owned(),
         _ => String::new(),
     }
 }
