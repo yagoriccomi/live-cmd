@@ -14,7 +14,14 @@
   const isLive = (x) => x.status === "rodando" || x.status === "saiu";
   let conn = LOCAL, opener = null;
   let filter = "all"; // all | live | resume | nome do agente
-  let data = null;   // última resposta de agent_list
+  let data = null;   // última resposta de agent_list para a conexão selecionada
+  let loadSeq = 0;
+  window.refreshAgentIcons = (id) => {
+    if (panel.hidden || conn !== id) return;
+    for (const button of $("ag-list").querySelectorAll(".ag-ico-btn")) {
+      button.replaceChildren(agentIcon(id, button.dataset.agent));
+    }
+  };
   // Agentes deste PC parados num pedido de confirmação (evento "agent-waiting" do host, o mesmo que vai ao celular).
   const waiting = new Set();
   window.__TAURI__.event.listen("agent-waiting", (e) => {
@@ -56,11 +63,17 @@
   }
 
   async function load() {
+    const seq = ++loadSeq, previous = conn;
     connOptions();
+    if (conn !== previous) clearList();
     $("ag-state").textContent = "Carregando…";
     let v;
     try { v = await invoke("agent_list", { conn }); }
-    catch (e) { $("ag-state").textContent = msg(e); $("ag-list").replaceChildren(); return; }
+    catch (e) {
+      if (seq === loadSeq) $("ag-state").textContent = msg(e);
+      return;
+    }
+    if (seq !== loadSeq) return;
     data = v;
     render();
   }
@@ -282,6 +295,7 @@
     rm.onclick = () => remove(x, name);
     // Ícone do agente: clique envia uma imagem própria, salva no host (vale para desktop e celular).
     const ico = el("button", "ag-ico-btn");
+    ico.dataset.agent = x.agent;
     ico.type = "button";
     ico.title = `Trocar ícone de ${x.agent}`;
     ico.setAttribute("aria-label", ico.title);
@@ -339,7 +353,11 @@
     filter = c.dataset.f;
     render();
   });
-  $("ag-conn").onchange = () => { conn = $("ag-conn").value; load(); };
+  function clearList() {
+    data = null;
+    $("ag-list").replaceChildren();
+  }
+  $("ag-conn").onchange = () => { conn = $("ag-conn").value; clearList(); load(); };
   $("ag-new").onclick = () => { hide(false); newAi(conn); };
   // Terminal ganhou o foco (aba escolhida, sessão aberta por outro caminho): a tela sai da frente.
   $("screen").addEventListener("focus", () => { if (!panel.hidden) hide(false); });

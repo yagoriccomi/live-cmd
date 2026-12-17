@@ -627,16 +627,39 @@ setInterval(async () => {
 const KIND_ICON = { agent: "✦", ssh: "⇄", shell: "›_" };
 // Ícone redondo do agente (#40, #41): imagem enviada ao host, senão logo oficial empacotado, senão a inicial.
 const AGENT_LOGO = { claude: "agentes/claude.svg", codex: "agentes/codex.svg", antigravity: "agentes/antigravity.png" };
-const agentIcons = new Map(); // "conn|agente" -> Promise<data URL | null>
-function agentIcon(conn, agent) {
-  const i = el("span", "ag-ico", (agent || "?")[0].toUpperCase());
+const agentIcons = new Map(); // "conn|agente" -> último ícone confirmado + consulta da conexão atual
+let iconEpochs = 0; // global: esquecer e parear o mesmo PC nunca repete a época
+function agentIcon(conn, agent, fallback = "?") {
+  const name = agent || fallback;
+  const initial = name[0].toUpperCase();
+  const i = el("span", "ag-ico", initial);
   i.setAttribute("aria-hidden", "true");
   // 025: cada agente com a sua cor (matiz pelo nome), texto branco legível.
-  i.style.backgroundColor = `hsl(${[...(agent || "?")].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 60% 40%)`;
+  i.style.backgroundColor = `hsl(${[...name].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 60% 40%)`;
   i.style.color = "#fff";
+  const paint = (image) => {
+    const u = image || AGENT_LOGO[name];
+    i.textContent = u ? "" : initial;
+    i.style.backgroundImage = u ? `url("${u}")` : "";
+  };
   const k = conn + "|" + agent;
-  if (!agentIcons.has(k)) agentIcons.set(k, invoke("agent_icon_get", { conn, agent }).catch(() => null).then((u) => u || AGENT_LOGO[agent] || null));
-  agentIcons.get(k).then((u) => { if (u) { i.textContent = ""; i.style.backgroundImage = `url("${u}")`; } });
+  let entry = agent && agentIcons.get(k);
+  paint(entry?.image);
+  if (!agent || (conn !== LOCAL && conns[conn]?.status?.state !== "ready")) return i;
+  const epoch = conns[conn]?.iconEpoch || 0;
+  if (!entry || entry.epoch !== epoch) {
+    const current = { epoch, image: entry?.image };
+    agentIcons.set(k, current);
+    current.request = invoke("agent_icon_get", { conn, agent }).then((image) => {
+      if (agentIcons.get(k) === current && (conns[conn]?.iconEpoch || 0) === epoch) current.image = image;
+    }, () => {
+      current.epoch = undefined; // falha não confirma ausência; o próximo desenho pode tentar de novo
+    });
+    entry = current;
+  }
+  entry.request.then(() => {
+    if (agentIcons.get(k) === entry && (conns[conn]?.iconEpoch || 0) === epoch) paint(entry.image);
+  });
   return i;
 }
 const sessionKind = (label = "", agent) => agent ? "agent" : /\b(claude|openclaude|codex|antigravity)\b/i.test(label) ? "agent" : /\bssh\b|@/i.test(label) ? "ssh" : "shell";
@@ -688,7 +711,7 @@ function sessionItem(conn, s) {
     st.onclick = (e) => { e.stopPropagation(); menu(st, badgeMenu(conn, s.session_id)); };
   }
   const tile = el("span", "tile", kind === "agent" ? null : KIND_ICON[kind]);
-  if (kind === "agent") tile.append(agentIcon(conn, s.agent || (s.label.match(/\b(openclaude|claude|codex|antigravity)\b/i) || [, "?"])[1].toLowerCase()));
+  if (kind === "agent") tile.append(agentIcon(conn, s.agent, (/\b(openclaude|claude|codex|antigravity)\b/i.exec(s.label)?.[1] || "?").toLowerCase()));
   b.append(tile, txt, st);
   b.firstChild.setAttribute("aria-hidden", "true");
   if (busy.has(key)) b.append(actDot());
@@ -1019,6 +1042,7 @@ async function removeRemote(id) {
   const name = conns[id].name;
   if (!await ask(`Remover ${name}?`, `Este app esquece ${name}. Para usar de novo, será preciso um novo link. Para tirar o acesso lá também, remova este PC em Aparelhos no outro computador.`, "Remover este PC")) return;
   try { await invoke("remote_remove", { id }); } catch (e) { return banner(msg(e), "err"); }
+  for (const k of agentIcons.keys()) if (k.startsWith(id + "|")) agentIcons.delete(k); // pareado de novo não herda ícone antigo
   for (const entry of [...pendingTabs]) {
     const { tab, index } = entry;
     if (connOfKey(tab.key) !== id && connOfKey(tab.split?.key ?? "") !== id) continue;
@@ -1201,6 +1225,7 @@ listen("term-conn", async ({ payload }) => {
   const id = payload.conn;
   if (!conns[id] || !remoteOrder.includes(id)) await refreshRemotes();
   if (!conns[id]) return;
+  conns[id].iconEpoch = ++iconEpochs;
   conns[id].status = payload;
   if (id === adding) {
     if (payload.state === "ready") {
@@ -1214,6 +1239,7 @@ listen("term-conn", async ({ payload }) => {
     }
   }
   if (payload.state === "ready") {
+    window.refreshAgentIcons?.(id);
     await refresh(id);
     // Toda conexão nova começa sem sessões anexadas (o client descarta input de sessão não anexada):
     // anexa de novo as abas abertas, tanto na reconexão automática quanto no "Reconectar" depois de `closed`.
