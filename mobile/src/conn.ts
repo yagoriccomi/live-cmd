@@ -5,7 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Offerer, b64d, parseMsg, toJson, uuidBytes, type Bytes } from './auth.ts';
 import { encodeFrame, parseFrame, parseHostControl, encodeControl } from './pty.ts';
-import { capsProbe, isExtraReply, parseExtraReply, type ExtraMsg } from './extras.ts';
+import { CAPS_PROBE, capsProbe, isExtraReply, parseExtraReply, type ExtraMsg } from './extras.ts';
 
 export interface Pin { hostPk: string; room: string; server: string }
 /** `reset`: a sessão exibida mudou (agente retomado, SSH, troca de aba); limpar a tela. */
@@ -40,7 +40,7 @@ export class Conn {
   /** Sessão exibida (texto), para `history_run` e troca de sessão. */
   sessionId?: string;
   private seq = 0n;
-  private pending = new Map<string, (m: any) => void>();
+  private pending = new Map<string, { type: string; settle: (m: any) => void }>();
   /** Evento `agent_waiting` (após `agentList(true)` com o cap `agent_waiting`): agente pede ou deixou de pedir confirmação. */
   onAgentWaiting?: (e: Extract<ExtraMsg, { t: 'agent_waiting' }>) => void;
   /** `command_completed` (OSC 133;D) da sessão exibida: o host já repassa às conexões anexadas. */
@@ -49,7 +49,17 @@ export class Conn {
   lastEnterMs?: number;
   private done = false;
 
-  constructor(private pin: Pin, private seed: Bytes, private otk: Bytes | undefined, private h: Handlers) {}
+  private pin: Pin;
+  private seed: Bytes;
+  private otk: Bytes | undefined;
+  private h: Handlers;
+
+  constructor(pin: Pin, seed: Bytes, otk: Bytes | undefined, h: Handlers) {
+    this.pin = pin;
+    this.seed = seed;
+    this.otk = otk;
+    this.h = h;
+  }
 
   start() {
     this.h.status('conectando');
@@ -146,11 +156,23 @@ export class Conn {
 
   private request(body: Record<string, unknown>): Promise<any> {
     const rid = randomUUID();
+    const type = body.type === 'session_attach' && body.session_id === CAPS_PROBE ? 'caps_ok'
+      : body.type === 'agent_default_get' ? 'agent_default_ok' : `${body.type}_ok`;
     return new Promise((ok, ko) => {
       const t = setTimeout(() => { this.pending.delete(rid); ko(new Error('EXPIRED')); }, 10_000);
-      this.pending.set(rid, m => { clearTimeout(t); m.type === 'error' ? ko(Object.assign(new Error(m.code), { code: m.code })) : ok(m); });
+      this.pending.set(rid, { type, settle: m => {
+        clearTimeout(t);
+        m.type === 'error' ? ko(Object.assign(new Error(m.code), { code: m.code })) : ok(m);
+      } });
       this.dc.send(encodeControl(this.id, rid, body));
     });
+  }
+
+  private settleReply(id: string, type: string, message: any) {
+    const waiter = this.pending.get(id);
+    if (!waiter || (type !== 'error' && type !== waiter.type)) return;
+    this.pending.delete(id);
+    waiter.settle(message);
   }
 
   private recv(data: string | ArrayBuffer) {
@@ -159,16 +181,14 @@ export class Conn {
         if (isExtraReply(data)) {
           const x = parseExtraReply(data, this.id);
           if (x.t === 'agent_waiting') { this.onAgentWaiting?.(x); return; }
-          const w = this.pending.get(x.requestId);
-          if (w) { this.pending.delete(x.requestId); w(x); }
+          this.settleReply(x.requestId, x.t, x);
           return;
         }
         parseHostControl(data, this.id);
         const m = JSON.parse(data);
         if (m.type === 'error' && !('request_id' in m)) return this.close(m.code);
         if (m.type === 'command_completed') { if (m.session_id === this.sessionId) this.onCommandDone?.(m.exit_code); return; }
-        const w = m.request_id && this.pending.get(m.request_id);
-        if (w) { this.pending.delete(m.request_id); w(m); }
+        if (m.request_id) this.settleReply(m.request_id, m.type, m);
         return;
       }
       const b = new Uint8Array(data), f = parseFrame(b);

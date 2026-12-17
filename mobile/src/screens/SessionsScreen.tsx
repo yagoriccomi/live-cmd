@@ -1,9 +1,8 @@
-import { useCallback, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Conn, Pin } from '../conn.ts';
-import { sessionList } from '../extras.ts';
+import { sessionBadges, sessionList } from '../extras.ts';
 import { KEY_SEQ, ctrl, type Key } from '../keys.ts';
-import { useRemote } from './common.tsx';
 import { Chip, Hero, HeroBtn, ListPanel, Panel, Row, Section, TopBar, screen } from './aurora.tsx';
 import { C, F, TAB_SPACE, errText } from './theme.ts';
 
@@ -43,12 +42,26 @@ export function SessionsScreen(p: SessionsProps) {
   };
   const ok = p.status === 'conectado';
   const conn = ok ? p.conn ?? null : null;
-  const load = useCallback(() => conn!.extra(sessionList()).then(r => r.sessions as HostSession[]), [conn]);
-  const { data, reload } = useRemote(conn ? load : null);
+  const [revision, setRevision] = useState(0);
+  const [sessions, setSessions] = useState<{ conn: Conn; data: HostSession[] }>();
+  const [badges, setBadges] = useState<{ conn: Conn; labels: Map<string, string> }>();
+  useEffect(() => {
+    if (!conn) return;
+    let live = true;
+    conn.extra(sessionList()).then(r => {
+      if (live) setSessions({ conn, data: r.sessions });
+    }, () => {});
+    sessionBadges(body => conn.extra(body), conn.caps).then(labels => {
+      if (live) setBadges({ conn, labels });
+    });
+    return () => { live = false; };
+  }, [conn, revision]);
+  const data = sessions?.conn === conn ? sessions.data : undefined;
+  const labels = badges?.conn === conn ? badges.labels : undefined;
   const current = conn?.sessionId;
   const open = async (id: string) => {
     setMsg('');
-    try { await p.onOpen?.(id); reload(); } catch (e) { setMsg(errText(e)); }
+    try { await p.onOpen?.(id); setRevision(n => n + 1); } catch (e) { setMsg(errText(e)); }
   };
   const badge = ok ? { text: 'AO VIVO', color: C.ok } : p.on ? { text: 'CONECTANDO', color: C.warn } : { text: 'OFFLINE', color: C.err };
   const here = data?.find(s => s.session_id === current);
@@ -81,11 +94,14 @@ export function SessionsScreen(p: SessionsProps) {
               {data.map(s => {
                 const me = s.session_id === current;
                 const dead = s.state === 'exited';
+                const state = dead ? 'encerrada' : me ? 'exibida aqui' : 'aberta no PC';
+                const manual = labels?.get(s.session_id);
+                const label = me ? `${s.label}, exibida aqui` : `Mostrar ${s.label}`;
                 return (
                   <Row key={s.session_id} icon={/claude|codex|agente/i.test(s.label) ? '✦' : '›_'} title={s.label || 'Terminal'}
-                    sub={dead ? 'encerrada' : me ? 'exibida aqui' : 'aberta no PC'} selected={me}
+                    sub={manual ? `${state} · ${manual}` : state} selected={me}
                     status={me ? { color: C.ok, text: 'ativo' } : dead ? { color: C.err, text: 'fim' } : null}
-                    onPress={me ? undefined : () => open(s.session_id)} label={me ? `${s.label}, exibida aqui` : `Mostrar ${s.label}`} />
+                    onPress={me ? undefined : () => open(s.session_id)} label={manual ? `${label}, ${manual}` : label} />
                 );
               })}
             </ScrollView>

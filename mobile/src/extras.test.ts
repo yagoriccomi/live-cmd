@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { AuthError } from './auth.ts';
 import { parseHostControl } from './pty.ts';
 import {
@@ -9,6 +10,99 @@ import {
   folderList, sshKeyList, agentDefaultGet, agentDefaultSet, joinPath, parentPath, settingsGet, settingsSet,
   type Agent, type HistoryEntry,
 } from './extras.ts';
+
+test('badges das sessões: rótulo conhecido, ID exato, ausência e erro do layout', async () => {
+  const { sessionBadges } = await import('./extras.ts');
+  const connectionId = '00000000-0000-4000-8000-000000000002';
+  const envelope = { v: 1, connection_id: connectionId, request_id: SID };
+  const reply = (body: object) => async (request: object) => {
+    assert.deepEqual(request, { type: 'layout_get' });
+    const msg = { ...envelope, ...body };
+    const parsed = parseHostControl(JSON.stringify(msg), connectionId);
+    if (parsed.t === 'error') throw new Error(parsed.code);
+    return msg;
+  };
+  const caps = ['layout_get'];
+  const badges = await sessionBadges(reply({ type: 'layout_get_ok', layout: {
+    badge: { [SID]: 'wait', [connectionId]: 'constructor' },
+  } }), caps);
+  assert.deepEqual([...badges], [[SID, 'Em espera']]);
+  assert.equal(badges.has(SID.toUpperCase()), false);
+  assert.equal((await sessionBadges(reply({ type: 'layout_get_ok', layout: {} }), caps)).size, 0);
+  assert.equal((await sessionBadges(reply({ type: 'error', code: 'NOT_FOUND' }), caps)).size, 0);
+});
+
+test('badges das sessões: gate por capacidades autenticadas', async () => {
+  const { sessionBadges } = await import('./extras.ts');
+  const old = ['agents', 'ssh', 'history', 'folders', 'ssh_keys', 'agent_default', 'settings', 'ssh_opts', 'agent_waiting', 'history_sessions'];
+  const args = [...old, 'agent_args'];
+  const cases = [
+    ['sem capacidades', [], false],
+    ['v0.1.23', old, false],
+    ['d6a8885: RPC agent_args existe, mas não é anunciado', old, false],
+    ...Array.from({ length: 7 }, (_, n) => [`v0.2.${n}`, args, true] as const),
+    ['v0.2.7', [...args, 'zstd', 'fs_mkdir', 'unzip'], true],
+    ['capability explícita', ['layout_get'], true],
+  ] as const;
+  for (const [host, caps, supported] of cases) {
+    let sent = 0;
+    const badges = await sessionBadges(async body => {
+      assert.deepEqual(body, { type: 'layout_get' });
+      sent++;
+      return { type: 'layout_get_ok', layout: { badge: { [SID]: 'wait' } } };
+    }, caps);
+    assert.equal(sent, Number(supported), host);
+    assert.equal(badges.get(SID), supported ? 'Em espera' : undefined, host);
+  }
+});
+
+test('RPC só consome o pedido com ID e tipo correspondentes', async () => {
+  const stubs = new Map([
+    ['react-native-webrtc', 'export const RTCPeerConnection = 0, RTCIceCandidate = 0, RTCSessionDescription = 0;'],
+    ['expo-crypto', 'export { randomUUID } from "node:crypto";'],
+  ]);
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    const source = stubs.get(specifier);
+    return source ? { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true } : next(specifier, context);
+  } });
+  const { Conn } = await import('./conn.ts').finally(() => hooks.deregister());
+  let sent: any;
+  const conn = new Conn({ hostPk: '', room: '', server: '' }, new Uint8Array(), undefined, {
+    status() {}, output() {}, closed(code) { assert.fail(code); },
+  });
+  const channel = conn as any;
+  channel.sid = new Uint8Array(16);
+  conn.sessionId = SID;
+  channel.dc = { send(text: string) { sent = JSON.parse(text); } };
+  const receive = (body: object) => channel.recv(JSON.stringify({ v: 1, connection_id: sent.connection_id, ...body }));
+
+  const list = conn.extra({ type: 'session_list' });
+  const requestId = sent.request_id;
+  receive({ type: 'layout_get_ok', request_id: requestId, layout: {} });
+  receive({ type: 'session_list_ok', request_id: SID, sessions: [], profiles: [] });
+  receive({ type: 'session_list_ok', request_id: requestId, sessions: [], profiles: [] });
+  assert.equal((await list).type, 'session_list_ok');
+
+  const layout = conn.extra({ type: 'layout_get' });
+  receive({ type: 'layout_get_ok', request_id: sent.request_id, layout: { badge: {} } });
+  assert.deepEqual((await layout).layout, { badge: {} });
+
+  const defaults = conn.extra(agentDefaultGet());
+  receive({ type: 'agent_default_ok', request_id: sent.request_id, api: 1, agent: null, cwd: null, args: '' });
+  assert.equal((await defaults).t, 'agent_default_ok');
+
+  const caps = conn.extra(capsProbe());
+  receive({ type: 'caps_ok', request_id: sent.request_id, api: 1, caps: [] });
+  assert.equal((await caps).t, 'caps_ok');
+
+  const old = conn.extra(capsProbe());
+  let exitCode: number | undefined;
+  conn.onCommandDone = code => { exitCode = code; };
+  receive({ type: 'command_completed', session_id: SID, exit_code: 7 });
+  assert.equal(exitCode, 7);
+  receive({ type: 'error', request_id: sent.request_id, code: 'NOT_FOUND' });
+  await assert.rejects(old, { code: 'NOT_FOUND' });
+});
 
 const fx = JSON.parse(readFileSync(new URL('../../desktop/tests/fixtures/c3-extras.json', import.meta.url), 'utf8'));
 const res = (f: () => unknown) => { try { f(); return 'ok'; } catch (e) { if (e instanceof AuthError) return e.code; throw e; } };

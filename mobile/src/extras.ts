@@ -71,6 +71,28 @@ export const agentDefaultSet = (agent: string, cwd: string | null, args: string)
 /** Sessões abertas no host (pedido base do pty-channel, sem `api`): alimenta a lista "Abas". */
 export const sessionList = () => ({ type: 'session_list' });
 
+// Mesmos rótulos de BADGES (desktop/app/ui/terminal.js).
+const BADGES = new Map([
+  ['wait', 'Em espera'], ['lock', 'Travado'], ['me', 'Precisa de mim'], ['run', 'Em andamento'],
+  ['done', 'Concluído'], ['err', 'Erro'], ['fav', 'Favorito'],
+]);
+
+export async function sessionBadges(request: (body: Record<string, unknown>) => Promise<{ type?: string; layout?: { badge?: unknown } }>, caps: readonly string[]) {
+  const labels = new Map<string, string>();
+  // v0.2.0–v0.2.7: o anúncio de agent_args começou em ecfb186, já com layout_get (4f5404a).
+  // d6a8885 implementou o RPC agent_args antes disso, mas não o anunciou em caps_ok.
+  if (!caps.includes('layout_get') && !caps.includes('agent_args')) return labels;
+  const r = await request({ type: 'layout_get' }).catch(() => null);
+  const badges = r?.type === 'layout_get_ok' ? r.layout?.badge : null;
+  if (badges && typeof badges === 'object' && !Array.isArray(badges)) {
+    for (const [id, key] of Object.entries(badges)) {
+      const label = typeof key === 'string' ? BADGES.get(key) : undefined;
+      if (label) labels.set(id, label);
+    }
+  }
+  return labels;
+}
+
 const MONTHS = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
 
 /** Resumo "Sessões" do Histórico, calculado no cliente: comandos por sessão, a mais recente primeiro. */

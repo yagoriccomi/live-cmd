@@ -135,6 +135,7 @@ export interface SessionInfo {
   sessionId: Bytes; label: string; state: State; createdAtMs: bigint; lastActivityMs: bigint; cols: number; rows: number; attachedCount: number;
 }
 export type HostMsg =
+  | { t: 'layout_get_ok'; requestId: string }
   | { t: 'session_create_ok'; requestId: string; sessionId: Bytes }
   | { t: 'session_list_ok'; requestId: string; sessions: SessionInfo[]; profiles: { profileId: string; label: string }[] }
   | { t: 'session_attach_ok'; requestId: string; sessionId: Bytes; state: State; bufferStart: bigint; outputEnd: bigint; lastInputSeq: bigint; exitCode?: number }
@@ -169,6 +170,7 @@ export function parseHostControl(text: string, connectionId: string): HostMsg {
   const live = (f: string[], opt: string[] = []): Bytes => { keys(o, [...E, 'session_id', ...f], opt); return uuidV4Lower(o.session_id); };
   const t = str(o.type);
   switch (t) {
+    case 'layout_get_ok': return { t, requestId: reply([], ['layout']) };
     case 'session_create_ok': { const requestId = reply(['session_id']); return { t, requestId, sessionId: uuidV4Lower(o.session_id) }; }
     case 'session_detach_ok': case 'session_close_ok': case 'client_focus_ok': return { t, requestId: reply([]) };
     case 'session_list_ok': {
