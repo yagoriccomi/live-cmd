@@ -72,6 +72,89 @@ pub fn rewrite_jsonl(text: &str, old: &str, new: &str) -> String {
     }).collect()
 }
 
+/// Instala o chat recebido (I5) em `<home>/.openclaude/projects/<encode_path(new)>/<id>.jsonl`, com o
+/// caminho reescrito de `old` para `new`. Arquivo idêntico: nada muda. Diferente: renomeia o antigo para
+/// `<id>.jsonl.bak-<ms>` antes. Grava em temporário na mesma pasta e troca por rename: falha não deixa parcial.
+/// Recusa `id` que não é UUID e pasta de destino que resolve fora de `home` (link ou junção).
+pub fn install_chat(home: &Path, old: &str, new: &str, id: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind::InvalidInput};
+    // O id é o nome `<uuid>.jsonl` do OpenClaude: só UUID; barra fuga, `CON`, `NUL`, ponto ou espaço no fim.
+    let b = id.as_bytes();
+    if b.len() != 36 || !b.iter().enumerate().all(|(i, &c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() }) {
+        return Err(Error::new(InvalidInput, "id de sessão inválido"));
+    }
+    let dir = home.join(".openclaude").join("projects").join(encode_path(new));
+    std::fs::create_dir_all(&dir)?;
+    if !dir.canonicalize()?.starts_with(home.canonicalize()?) {
+        return Err(Error::new(InvalidInput, "pasta do chat fora do HOME"));
+    }
+    // Mesmo caminho pelo critério de `swap` (maiúsculas e barras): bytes intactos, mesmo SHA (I5).
+    let same = swap(new, old, "").is_some_and(|t| t.trim_matches(['\\', '/']).is_empty());
+    let body = if same { text.to_owned() } else { rewrite_jsonl(text, old, new) };
+    let dst = dir.join(format!("{id}.jsonl"));
+    if std::fs::read(&dst).is_ok_and(|cur| cur == body.as_bytes()) { return Ok(dst); }
+    // Temporário único por chamada (PID + contador do processo); `create_new` nunca reaproveita um existente.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (tmp, mut f) = fresh(|| format!(".{id}.jsonl.tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), &dir)?;
+    let res = (|| {
+        std::io::Write::write_all(&mut f, body.as_bytes())?;
+        drop(f);
+        use std::io::ErrorKind::{AlreadyExists, NotFound, PermissionDenied};
+        // Nunca substitui `dst`: a versão anterior vai para um `bak-*` e o novo entra por `hard_link`, que
+        // falha com `AlreadyExists` se outra chamada chegou antes; aí repete. Nenhuma escrita some sem backup.
+        // ponytail: `hard_link` exige NTFS/ext4 (FAT falha com erro, sem perda); `PermissionDenied` do Windows
+        // e `NotFound` em disputa pelo mesmo arquivo são transitórios: até 100 tentativas de 10 ms, depois devolve o erro.
+        let (mut tries, mut spins) = (0, 0);
+        loop {
+            let step = (|| -> std::io::Result<bool> {
+                if dst.is_dir() { return Err(Error::other("destino é pasta")); }
+                match std::fs::read(&dst) {
+                    Ok(cur) if cur == body.as_bytes() => return Ok(true),
+                    Ok(_) => {
+                        // Backup nunca sobrescreve outro: reserva o nome com `create_new` e sufixo `-n` se o ms já existe.
+                        let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
+                        let mut n = 0u32;
+                        let (bak, _) = fresh(|| { n += 1; if n == 1 { format!("{id}.jsonl.bak-{ms}") } else { format!("{id}.jsonl.bak-{ms}-{n}") } }, &dir)?;
+                        if let Err(e) = std::fs::rename(&dst, &bak) {
+                            let _ = std::fs::remove_file(&bak);
+                            // Outra chamada já moveu o destino para o backup dela: repete.
+                            return if e.kind() == NotFound { Ok(false) } else { Err(e) };
+                        }
+                    }
+                    Err(e) if e.kind() == NotFound => {}
+                    Err(e) => return Err(e),
+                }
+                match std::fs::hard_link(&tmp, &dst) {
+                    Err(e) if e.kind() == AlreadyExists => Ok(false),
+                    // `NotFound`/`PermissionDenied` com `tmp` vivo: Windows em disputa por `dst`; o laço abaixo repete.
+                    r => r.map(|_| true),
+                }
+            })();
+            match step {
+                Ok(true) => break Ok(()),
+                // Disputa real resolve em poucas voltas; `dst` quebrado (link pendente) daria `AlreadyExists` para sempre.
+                Ok(false) if spins < 1000 => spins += 1,
+                Ok(false) => break Err(Error::new(AlreadyExists, "destino em disputa ou link quebrado")),
+                Err(e) if matches!(e.kind(), PermissionDenied | NotFound) && tmp.exists() && tries < 100 => { tries += 1; std::thread::sleep(Duration::from_millis(10)); }
+                Err(e) => break Err(e),
+            }
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    res.map(|_| dst)
+}
+
+/// Cria em `dir` um arquivo novo com o primeiro nome de `name` que ainda não existe.
+fn fresh(mut name: impl FnMut() -> String, dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let p = dir.join(name());
+        match std::fs::File::options().write(true).create_new(true).open(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            r => return r.map(|f| (p, f)),
+        }
+    }
+}
+
 fn jsonls(dir: &Path) -> Vec<(String, PathBuf)> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl"))
@@ -133,6 +216,71 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::fs;
+
+    const U: &str = "0f0f0f0f-1a2b-4c3d-9e8f-abcdefABCDEF";
+
+    #[test]
+    fn i5_tmp_threads() {
+        let home = tmp("threads");
+        // Temporário com o nome antigo (só PID) já ocupado: a chamada escolhe outro nome.
+        let dir = home.join(".openclaude/projects").join(encode_path(r"C:\q"));
+        fs::create_dir_all(dir.join(format!(".{U}.jsonl.tmp-{}", std::process::id()))).unwrap();
+        let hs: Vec<_> = (0..16).map(|_| { let h = home.clone(); std::thread::spawn(move || install_chat(&h, r"C:\p", r"C:\q", U, "{\"a\":1}
+")) }).collect();
+        for h in hs { h.join().unwrap().expect("instalação concorrente"); }
+        assert_eq!(fs::read_to_string(dir.join(format!("{U}.jsonl"))).unwrap(), "{\"a\":1}
+");
+        assert_eq!(fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".tmp")).count(), 1, "sobrou temporário");
+    }
+
+    #[test]
+    fn i5_corrida_sem_perda() {
+        // Mesmo id, conteúdos diferentes em paralelo: final + backups guardam todos e o original.
+        for r in 0..50 {
+            let home = tmp(&format!("corrida-{r}"));
+            let dir = home.join(".openclaude/projects").join(encode_path(r"C:\q"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{U}.jsonl")), "orig\n").unwrap();
+            let hs: Vec<_> = (0..8).map(|n| { let h = home.clone(); std::thread::spawn(move || install_chat(&h, r"C:\p", r"C:\q", U, &format!("{{\"n\":{n}}}\n"))) }).collect();
+            for h in hs { h.join().unwrap().expect("instalação concorrente"); }
+            let names: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert!(!names.iter().any(|n| n.contains(".tmp")), "sobrou temporário: {names:?}");
+            let got: Vec<String> = names.iter().map(|n| fs::read_to_string(dir.join(n)).unwrap()).collect();
+            assert!(!got.iter().any(|t| t.is_empty()), "reserva vazia: {names:?}");
+            for want in (0..8).map(|n| format!("{{\"n\":{n}}}\n")).chain(["orig\n".to_string()]) {
+                assert!(got.contains(&want), "rodada {r}: perdeu {want:?}");
+            }
+            let _ = fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn i5_backups_sem_perda() {
+        let home = tmp("baks");
+        // Backups alheios com os próximos milissegundos já existem: nenhum pode ser sobrescrito.
+        let dir = home.join(".openclaude/projects").join(encode_path(r"C:\q"));
+        fs::create_dir_all(&dir).unwrap();
+        let t0 = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis();
+        for ms in t0..t0 + 3000 { fs::write(dir.join(format!("{U}.jsonl.bak-{ms}")), "alheio").unwrap(); }
+        for n in 0..60 { install_chat(&home, r"C:\p", r"C:\q", U, &format!("{{\"n\":{n}}}
+")).unwrap(); }
+        let mut baks: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains(".bak-")).map(|p| fs::read_to_string(p).unwrap()).filter(|t| t != "alheio").collect();
+        assert_eq!(fs::read_dir(&dir).unwrap().flatten().filter(|e| fs::read_to_string(e.path()).is_ok_and(|t| t == "alheio")).count(), 3000);
+        baks.sort_by_key(|b| b[5..b.len() - 2].parse::<u32>().unwrap());
+        assert_eq!(baks, (0..59).map(|n| format!("{{\"n\":{n}}}
+")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn i5_id_so_uuid() {
+        let home = tmp("ids");
+        for id in ["CON", "nul", "Prn.txt", "aux", "COM1", "lpt9.jsonl", "abc-1", "s", "x.", "x ", "0f0f0f0f-1a2b-4c3d-9e8f-abcdefabcdeg", "0f0f0f0f-1a2b-4c3d-9e8fabcdefabcdef0", "0f0f0f0f-1a2b-4c3d-9e8f-abcdefabcde"] {
+            assert!(install_chat(&home, r"C:\p", r"C:\q", id, "{}
+").is_err(), "{id}");
+        }
+        assert!(install_chat(&home, r"C:\p", r"C:\q", U, "{}
+").is_ok());
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lc-migr-chat-{name}-{}", std::process::id()));
@@ -248,5 +396,65 @@ mod tests {
         assert_eq!(check_quiet(&d, None, &act, w), Err(NotQuiet::AgentActive("s1".into())));
         assert!(!inside(r"C:\p\apple", r"C:\p\app"));
         assert!(inside(r"c:/p/app", r"C:\p\app\"));
+    }
+
+    #[test]
+    fn i5_install() {
+        let home = tmp("i5 ção");
+        let new = r"D:\Área de trabalho\meu app";
+        let text = concat!(r#"{"cwd":"C:\\p\\app","n":1}"#, "\n");
+        let dst = install_chat(&home, r"C:\p\app", new, "11111111-2222-4333-8444-555555555555", text).unwrap();
+        let dir = home.join(".openclaude/projects").join(encode_path(new));
+        assert_eq!(dst, dir.join("11111111-2222-4333-8444-555555555555.jsonl"));
+        let got = fs::read_to_string(&dst).unwrap();
+        assert_eq!(got, rewrite_jsonl(text, r"C:\p\app", new));
+        assert!(got.contains("meu app"));
+        // Idêntico: nada muda, sem backup.
+        install_chat(&home, r"C:\p\app", new, "11111111-2222-4333-8444-555555555555", text).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // Diferente: backup antes.
+        install_chat(&home, r"C:\p\app", new, "11111111-2222-4333-8444-555555555555", "{\"x\":2}\n").unwrap();
+        let names: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.len(), 2);
+        let bak = names.iter().find(|n| n.starts_with("11111111-2222-4333-8444-555555555555.jsonl.bak-")).expect("backup");
+        assert_eq!(fs::read_to_string(dir.join(bak)).unwrap(), got);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "{\"x\":2}\n");
+        // Caminho igual: mesmo conteúdo byte a byte.
+        let same = install_chat(&home, r"C:\p\app", r"C:\p\app", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", text).unwrap();
+        assert_eq!(fs::read(same).unwrap(), text.as_bytes());
+        // Caminho igual (inclusive só maiúsculas/barras): bytes intactos, mesmo com variações no texto.
+        let mix = concat!(r#"{"f":"C:/p/app/src/x.rs"}"#, "\n", r#"{"cwd":"c:\\P\\App"}"#, "\n");
+        for new in [r"C:\p\app", "c:/P/App"] {
+            let p = install_chat(&home, r"C:\p\app", new, "01234567-89ab-4cde-8f01-23456789abcd", mix).unwrap();
+            assert_eq!(fs::read(p).unwrap(), mix.as_bytes(), "new={new}");
+        }
+    }
+
+    #[test]
+    fn i5_recusa_fuga() {
+        let home = tmp("fuga");
+        for id in ["..", "../x", r"..\x", "a/b", r"C:\x", "/x", ""] {
+            assert!(install_chat(&home, r"C:\p", r"C:\q", id, "{}\n").is_err(), "{id}");
+        }
+        // Pasta codificada já existe como link para fora do HOME.
+        let fora = tmp("fora");
+        let proj = home.join(".openclaude").join("projects");
+        fs::create_dir_all(&proj).unwrap();
+        let link = proj.join(encode_path(r"C:\q"));
+        let ok = std::os::windows::fs::symlink_dir(&fora, &link).is_ok()
+            || std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&fora).output().is_ok_and(|o| o.status.success());
+        assert!(ok, "não criou link nem junção");
+        assert!(install_chat(&home, r"C:\p", r"C:\q", U, "{}\n").is_err());
+        assert_eq!(fs::read_dir(&fora).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn i5_falha_sem_parcial() {
+        let home = tmp("falha");
+        let dir = home.join(".openclaude/projects").join(encode_path(r"C:\q"));
+        fs::create_dir_all(dir.join(format!("{U}.jsonl"))).unwrap(); // destino ocupado por pasta: a troca falha.
+        assert!(install_chat(&home, r"C:\p", r"C:\q", U, "{}\n").is_err());
+        let names: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec![format!("{U}.jsonl")], "sobrou arquivo parcial");
     }
 }
