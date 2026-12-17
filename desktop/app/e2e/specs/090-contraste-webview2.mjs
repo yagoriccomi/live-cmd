@@ -62,6 +62,8 @@ export default async (h) => {
       }
     }
   } finally {
+    // Configurações aberta cobre o terminal: o arrasto dos cenários seguintes (092, 094) cairia nela.
+    await h.js(`if (!document.getElementById('cfg-pane').hidden) document.getElementById('cfg-x').click()`);
     await h.js(`const s = document.getElementById('theme'); s.value = arguments[0]; s.dispatchEvent(new Event('change'))`, orig);
   }
   console.log('tema | tela | textos | pior | elemento\n' + rows.join('\n'));
