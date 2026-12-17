@@ -506,8 +506,15 @@ pub fn term_paste(app: AppHandle, conn: String, session_id: String, target_dir: 
 
 #[tauri::command(async)]
 pub fn term_resize(app: AppHandle, conn: String, session_id: String, cols: u16, rows: u16) -> Result<(), String> {
-    with_view(&app, &conn, &session_id, |v| { v.vt.screen_mut().set_size(nz(rows), nz(cols)); v.hint.clear(); });
+    with_view(&app, &conn, &session_id, |v| { resize(&mut v.vt, rows, cols); v.hint.clear(); });
     client(&app, &conn)?.resize(&session_id, cols, rows)
+}
+
+/// vt100 leva a tela ao fim no `set_size`; o banner encolhe o painel e não pode tirar o usuário do histórico.
+fn resize(vt: &mut vt100::Parser, rows: u16, cols: u16) {
+    let off = vt.screen().scrollback();
+    vt.screen_mut().set_size(nz(rows), nz(cols));
+    vt.screen_mut().set_scrollback(off);
 }
 
 /// Roda do mouse: `lines > 0` sobe no histórico.
@@ -943,6 +950,15 @@ mod tests {
         feed(&mut v, 0, b"abc");
         feed(&mut v, 2, b"cde");
         assert_eq!(v.vt.screen().contents(), "abcde");
+    }
+
+    #[test]
+    fn redimensionar_mantem_rolagem() {
+        let mut vt = parser(4, 10);
+        vt.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
+        vt.screen_mut().set_scrollback(3);
+        resize(&mut vt, 3, 10);
+        assert_eq!(vt.screen().scrollback(), 3, "banner encolhe a tela sem levar ao fim");
     }
 
     #[test]

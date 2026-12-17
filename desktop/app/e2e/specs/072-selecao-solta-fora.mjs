@@ -5,7 +5,8 @@ export default async (h) => {
   await h.until(`return tabs.length > ${n0} && activeTab()?.sid && rowsEl().some((r) => />/.test(r.textContent))`, 15000);
   const t = await h.js(`const t = activeTab(); return { conn: t.conn, sid: t.sid }`);
   await h.js(`invoke("term_input", { conn: arguments[0].conn, sessionId: arguments[0].sid, data: "1..300 | % { 'linha' + $_ }\\r" })`, t);
-  await h.until(`return rowsEl().some((r) => /linha300/.test(r.textContent))`, 15000);
+  // Espera o prompt voltar: saída que chega depois leva a tela ao fim e zera a rolagem medida abaixo.
+  await h.until(`const rs = rowsEl().map((r) => r.textContent.trim()).filter(Boolean); const i = rs.findIndex((x) => /linha300/.test(x)); return i >= 0 && rs.slice(i + 1).some((x) => />$/.test(x))`, 15000);
   await h.js(`const s = pane(), r = s.getBoundingClientRect(), rs = rowsEl(s), b = rs[rs.length - 1].getBoundingClientRect();
     s.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: r.left + 10, clientY: b.top + 2 }));
     dispatchEvent(new MouseEvent("mousemove", { buttons: 1, clientX: r.left + 10, clientY: r.top - 20 }));`);
