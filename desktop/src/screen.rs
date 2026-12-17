@@ -192,8 +192,13 @@ impl Screen {
     /// Corpo do controle `screen_snapshot` (para `proto::encode_control`); `offset` = `available_from` do replay.
     pub fn snapshot_body(&self, session_id: &[u8; 16], offset: u64) -> Value {
         let (rows, cols) = self.vt.screen().size();
-        json!({"type":"screen_snapshot","session_id":crate::proto::uuid_str(session_id),"offset":crate::proto::u64s(offset),
-               "cols":cols.get(),"rows":rows.get(),"data":B64.encode(self.snapshot())})
+        let mut v = json!({"type":"screen_snapshot","session_id":crate::proto::uuid_str(session_id),"offset":crate::proto::u64s(offset),
+               "cols":cols.get(),"rows":rows.get(),"data":B64.encode(self.snapshot())});
+        // 064: marca de wrap por linha da tela visível; o replay dos bytes não a reproduz.
+        // Fora quando não cabe na mensagem de 64 KiB (tela enorme): o cliente age como com host antigo.
+        let w: Vec<bool> = (0..rows.get()).map(|r| self.vt.screen().row_wrapped(r)).collect();
+        if v.to_string().len() + w.len() * 6 + 512 <= 65536 { v["wrapped"] = w.into(); }
+        v
     }
 }
 
@@ -257,6 +262,20 @@ mod tests {
     fn pending_wrap_on_empty(v: &vt100::Screen) -> bool {
         let (r, col) = v.cursor_position();
         col == 12 && !v.cell(r, 11).is_some_and(|x| x.has_contents())
+    }
+
+    #[test]
+    fn snapshot_envia_bits_de_wrap() {
+        // 064: linha longa quebrada pela largura, quebra real, linha vazia e espaços
+        let mut s = Screen::new(10, 5, true);
+        s.feed(b"https://ex.com/a/b\r\n\r\n  x y");
+        let b = s.snapshot_body(&[7; 16], 0);
+        assert_eq!(b["wrapped"], json!([true, false, false, false, false]));
+        // DECSTBM + DECOM com cursor: bits da tela inteira, cursor intacto
+        let mut s = Screen::new(6, 5, true);
+        s.feed(b"\x1b[2;4r\x1b[?6h\x1b[1;1Habcdefghij\x1b[3;3H");
+        assert_eq!(s.snapshot_body(&[7; 16], 0)["wrapped"], json!([false, true, false, false, false]));
+        same(&s, &snap(&s));
     }
 
     #[test]

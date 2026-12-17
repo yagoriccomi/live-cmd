@@ -211,7 +211,7 @@ export function parseHostControl(text: string, connectionId: string): HostMsg {
     case 'replay_end': { const sessionId = live(['offset']); return { t, sessionId, offset: parseU64(o.offset) }; }
     case 'session_exited': { const sessionId = live(['exit_code', 'final_offset']); return { t, sessionId, exitCode: i32(o.exit_code), finalOffset: parseU64(o.final_offset) }; }
     case 'screen_snapshot': {
-      const sessionId = live(['offset', 'cols', 'rows', 'data']);
+      const sessionId = live(['offset', 'cols', 'rows', 'data'], ['wrapped']);
       const d = str(o.data);
       return { t, sessionId, offset: parseU64(o.offset), cols: dimv(o.cols), rows: dimv(o.rows), data: b64d(d, Math.floor(d.length * 3 / 4)) };
     }

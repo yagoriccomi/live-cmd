@@ -25,7 +25,11 @@ const FILE: &str = "remotes.json";
 pub struct Remote { pub id: String, pub name: String, pub pin: RemotePin }
 
 /// `osc`: o host já mandou `command_completed` (perfil com OSC 133); `busy`: Enter enviado sem `command_completed` depois.
-struct View { vt: vt100::Parser, next: u64, osc: bool, busy: bool }
+/// `hint`: marca de wrap vinda do `screen_snapshot` (064), por linha visível: texto da linha quando o host a marcou.
+/// Vale enquanto a linha tiver esse texto; saída nova que a reescreve derruba a marca.
+/// Índice absoluto (scrollback mais antigo = 0): a marca segue a linha quando ela rola para o scrollback.
+/// ponytail: `feed` apaga todas quando a rolagem não é exata (ver lá). Subir de nível exige bit por célula no vt100 (fork, recusado em 034).
+struct View { vt: vt100::Parser, next: u64, osc: bool, busy: bool, hint: Vec<Option<String>> }
 
 #[derive(Default)]
 pub struct Term {
@@ -45,14 +49,14 @@ fn key(conn: &str, sid: &str) -> String { format!("{conn}/{sid}") }
 fn parser(app: &AppHandle, rows: u16, cols: u16) -> vt100::Parser {
     vt100::Parser::new(nz(rows), nz(cols), app.state::<App>().settings.lock().unwrap().scrollback())
 }
-fn view(vt: vt100::Parser) -> View { View { vt, next: 0, osc: false, busy: false } }
+fn view(vt: vt100::Parser) -> View { View { vt, next: 0, osc: false, busy: false, hint: vec![] } }
 
 /// Histórico + tela em texto puro; linha quebrada pela largura (wrap) volta a ser uma só.
-fn export(vt: &mut vt100::Parser) -> String { join(lines(vt)) }
+fn export(vt: &mut vt100::Parser, hint: &[Option<String>]) -> String { join(lines(vt, hint)) }
 
 /// Trecho por linhas contadas a partir do fim do buffer (0 = última linha da tela), `hi >= lo`.
-fn slice(vt: &mut vt100::Parser, hi: usize, lo: usize) -> String {
-    let l = lines(vt);
+fn slice(vt: &mut vt100::Parser, hint: &[Option<String>], hi: usize, lo: usize) -> String {
+    let l = lines(vt, hint);
     let n = l.len();
     join(l.into_iter().take(n.saturating_sub(lo)).skip(n.saturating_sub(hi + 1)).collect())
 }
@@ -64,25 +68,91 @@ fn join(out: Vec<(String, bool)>) -> String {
     s
 }
 
-fn lines(vt: &mut vt100::Parser) -> Vec<(String, bool)> {
+/// Wrap da linha `r` da tela: o do parser ou a marca do snapshot, se a linha não mudou desde então.
+/// `h`: índice absoluto da linha (scrollback mais antigo = 0), o mesmo de `View.hint`.
+fn wrapped(s: &vt100::Screen, hint: &[Option<String>], r: u16, h: usize, text: &str) -> bool {
+    s.row_wrapped(r) || hint.get(h).is_some_and(|m| m.as_deref() == Some(text))
+}
+
+fn lines(vt: &mut vt100::Parser, hint: &[Option<String>]) -> Vec<(String, bool)> {
     let (keep, cols) = (vt.screen().scrollback(), vt.screen().size().1.get());
     vt.screen_mut().set_scrollback(usize::MAX);
     // (texto, continua na linha seguinte)
     let mut out: Vec<(String, bool)> = (1..=vt.screen().scrollback()).rev()
-        .map(|n| { vt.screen_mut().set_scrollback(n); (vt.screen().rows(0, cols).next().unwrap_or_default(), vt.screen().row_wrapped(0)) }).collect();
+        .map(|n| { vt.screen_mut().set_scrollback(n); let l = vt.screen().rows(0, cols).next().unwrap_or_default();
+            let w = wrapped(vt.screen(), hint, 0, vt.screen().scrollback_len() - n, &l); (l, w) }).collect();
     vt.screen_mut().set_scrollback(0);
+    let base = vt.screen().scrollback_len();
     let rows: Vec<String> = vt.screen().rows(0, cols).collect();
-    out.extend(rows.into_iter().enumerate().map(|(i, l)| { let w = vt.screen().row_wrapped(i as u16); (l, w) }));
+    out.extend(rows.into_iter().enumerate().map(|(i, l)| { let w = wrapped(vt.screen(), hint, i as u16, base + i, &l); (l, w) }));
     vt.screen_mut().set_scrollback(keep);
     out
+}
+
+/// Tela do `screen_snapshot` num parser limpo; `marks` = campo `wrapped` (ausente em host antigo: sem marca).
+fn restore(v: &mut View, data: &[u8], marks: Option<&Value>, offset: u64) {
+    v.vt.process(data);
+    v.next = offset;
+    let cols = v.vt.screen().size().1.get();
+    let marks = marks.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    // snapshot com margem DECSTBM ou tela alternativa: rolagem não passa pelo scrollback, marca não se acompanha
+    if v.vt.screen().alternate_screen() || !seguro(data, RESTORE) { v.hint.clear(); return; }
+    let base = v.vt.screen().scrollback_len();
+    v.hint = std::iter::repeat_n(None, base).chain(v.vt.screen().rows(0, cols).zip(marks).map(|(l, m)| (m.as_bool() == Some(true)).then_some(l))).collect();
 }
 
 /// Saída a partir de `offset`; o que já foi desenhado (replay repetido) é pulado.
 fn feed(v: &mut View, offset: u64, data: &[u8]) {
     let end = offset + data.len() as u64;
     if end <= v.next { return; }
-    v.vt.process(&data[v.next.saturating_sub(offset) as usize..]);
+    let new = &data[v.next.saturating_sub(offset) as usize..];
+    // ponytail: marcas restauradas acompanham a rolagem por índice absoluto (scrollback mais antigo = 0); vt100
+    // 0.18.1 não tem contador de rolagem, então o índice só é exato enquanto toda rolagem cai no scrollback sem
+    // descartar linha. Cai tudo quando não é: sequência fora de `seguro` (margem, IL/DL, SU/SD, RI, RIS, tela alt,
+    // escape partido), tela alternativa, ou scrollback encolhido/cheio. Subir de nível exige bit por célula no
+    // vt100 (fork, recusado em 034). Apagar (ED/EL/ECH/DCH/ICH) e DECAWM off também derrubam: o terminal real
+    // limpa o wrap e o texto igual reescrito enganaria a segunda trava (texto igual), que segue só como reforço.
+    let before = v.vt.screen().scrollback_len();
+    if !v.hint.is_empty() && (!seguro(new, FEED) || v.vt.screen().alternate_screen()) { v.hint.clear(); }
+    v.vt.process(new);
     v.next = end;
+    let s = v.vt.screen();
+    if s.scrollback_len() < before || s.scrollback_len() >= s.scrollback_capacity() || s.alternate_screen() { v.hint.clear(); }
+}
+
+/// Finais de CSI aceitos. `feed`: só cursor, cor e relatório (CUP/CUx/HVP/VPA/SGR/DSR/SCP/RCP). `restore`: também
+/// apagar (ED/EL/ECH/DCH/ICH), porque no snapshot já foram aplicados antes de ler as marcas.
+const FEED: &[u8] = b"mHfABCDEFGdnsu";
+const RESTORE: &[u8] = b"mHfABCDEFGdJKXP@nsu";
+
+/// Bytes que só movem linhas pelo scrollback (LF na margem de baixo) ou reescrevem no lugar.
+/// Fora daqui (CSI final fora de `fins`, DECSTBM, IL/DL, SU/SD, RI, IND, RIS, tela alt, DECAWM off, DCS, escape
+/// partido no fim do trecho): `false`. ESC 7/8, DECOM e DSR só mexem no cursor.
+/// ponytail: lista fechada e conservadora; marca cai a mais com saída rara. Subir exige bit por célula (034).
+fn seguro(b: &[u8], fins: &[u8]) -> bool {
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != 0x1b { i += 1; continue; }
+        match b.get(i + 1) {
+            Some(b'[') => {
+                let Some(f) = b[i + 2..].iter().position(|c| (0x40..=0x7e).contains(c)) else { return false };
+                let (p, fin) = (&b[i + 2..i + 2 + f], b[i + 2 + f]);
+                if !fins.contains(&fin) && !(matches!(fin, b'h' | b'l') && p.first() == Some(&b'?')) { return false; }
+                if matches!(fin, b'h' | b'l') && p[1..].split(|&c| c == b';').any(|n| matches!(n, b"47" | b"1047" | b"1049") || n == b"7" && fin == b'l') { return false; }
+                i += 3 + f;
+            }
+            Some(b']') => {
+                let r = &b[i + 2..];
+                let Some(f) = r.iter().position(|&c| c == 7 || c == 0x1b) else { return false };
+                if r[f] == 0x1b && r.get(f + 1) != Some(&b'\\') { return false; }
+                i += 3 + f + (r[f] == 0x1b) as usize;
+            }
+            Some(b'7' | b'8' | b'=' | b'>') => i += 2,
+            Some(b'(' | b')') if b.len() > i + 2 => i += 3,
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Paleta xterm-256; as 16 primeiras são a "Campbell" do Windows Terminal (conteúdo do terminal, não tema).
@@ -105,9 +175,11 @@ fn color(c: vt100::Color) -> Value {
 }
 
 /// Tela pronta: linhas de trechos `[texto, fg, bg, flags]` (1 negrito, 2 itálico, 4 sublinhado, 8 inverso, 16 cursor).
-fn render(vt: &vt100::Parser) -> Value {
+fn render(vt: &vt100::Parser, hint: &[Option<String>]) -> Value {
     let s = vt.screen();
     let (rows, cols) = s.size();
+    let text: Vec<String> = if hint.is_empty() || s.scrollback() > 0 { vec![] } else { s.rows(0, cols.get()).collect() };
+    let wrap = |r: u16| text.get(r as usize).map_or(s.row_wrapped(r), |t| wrapped(s, hint, r, s.scrollback_len() + r as usize, t));
     let cursor = (!s.hide_cursor() && s.scrollback() == 0).then(|| s.cursor_position());
     let lines: Vec<Value> = (0..rows.get()).map(|r| {
         let mut runs: Vec<(String, Value, Value, u8)> = vec![];
@@ -123,11 +195,11 @@ fn render(vt: &vt100::Parser) -> Value {
             }
         }
         // Espaços finais sem fundo nem inverso não desenham nada.
-        if !s.row_wrapped(r) && let Some(l) = runs.last_mut() && l.2.is_null() && l.3 & 28 == 0 { l.0.truncate(l.0.trim_end_matches(' ').len()); }
+        if !wrap(r) && let Some(l) = runs.last_mut() && l.2.is_null() && l.3 & 28 == 0 { l.0.truncate(l.0.trim_end_matches(' ').len()); }
         if runs.last().is_some_and(|l| l.0.is_empty()) { runs.pop(); }
         Value::Array(runs.into_iter().map(|(t, f, b, fl)| json!([t, f, b, fl])).collect())
     }).collect();
-    let wrapped: Vec<bool> = (0..rows.get()).map(|r| s.row_wrapped(r)).collect();
+    let wrapped: Vec<bool> = (0..rows.get()).map(wrap).collect();
     json!({ "rows": lines, "wrapped": wrapped, "app_cursor": s.application_cursor(), "alt": s.alternate_screen(), "off": s.scrollback() })
 }
 
@@ -186,8 +258,7 @@ fn on_event(app: &AppHandle, conn: &str, e: ClientEvent) {
             if let (Some(v), Some(data), Some(offset)) = (t.views.lock().unwrap().get_mut(&k), data, offset) {
                 let (rows, cols) = v.vt.screen().size();
                 v.vt = parser(app, rows.get(), cols.get());
-                v.vt.process(&data);
-                v.next = offset;
+                restore(v, &data, c.get("wrapped"), offset);
                 t.dirty.lock().unwrap().insert(k);
             }
         }
@@ -235,7 +306,7 @@ pub fn start(app: &AppHandle) {
         let t = h.state::<Term>();
         let keys: Vec<String> = t.dirty.lock().unwrap().drain().collect();
         for k in keys {
-            let Some(mut s) = t.views.lock().unwrap().get(&k).map(|v| render(&v.vt)) else { continue };
+            let Some(mut s) = t.views.lock().unwrap().get(&k).map(|v| render(&v.vt, &v.hint)) else { continue };
             s["key"] = k.into();
             let _ = h.emit_to(WIN, "term-screen", s);
         }
@@ -435,7 +506,7 @@ pub fn term_paste(app: AppHandle, conn: String, session_id: String, target_dir: 
 
 #[tauri::command(async)]
 pub fn term_resize(app: AppHandle, conn: String, session_id: String, cols: u16, rows: u16) -> Result<(), String> {
-    with_view(&app, &conn, &session_id, |v| v.vt.screen_mut().set_size(nz(rows), nz(cols)));
+    with_view(&app, &conn, &session_id, |v| { v.vt.screen_mut().set_size(nz(rows), nz(cols)); v.hint.clear(); });
     client(&app, &conn)?.resize(&session_id, cols, rows)
 }
 
@@ -552,7 +623,7 @@ pub fn remote_remove(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn term_export(app: AppHandle, conn: String, session_id: String) -> String {
     let mut s = String::new();
-    with_view(&app, &conn, &session_id, |v| s = export(&mut v.vt));
+    with_view(&app, &conn, &session_id, |v| s = export(&mut v.vt, &v.hint));
     s
 }
 
@@ -560,7 +631,7 @@ pub fn term_export(app: AppHandle, conn: String, session_id: String) -> String {
 #[tauri::command]
 pub fn term_lines(app: AppHandle, conn: String, session_id: String, hi: usize, lo: usize) -> String {
     let mut s = String::new();
-    with_view(&app, &conn, &session_id, |v| s = slice(&mut v.vt, hi.max(lo), hi.min(lo)));
+    with_view(&app, &conn, &session_id, |v| s = slice(&mut v.vt, &v.hint, hi.max(lo), hi.min(lo)));
     s
 }
 
@@ -574,7 +645,7 @@ pub fn term_export_file(app: AppHandle, conn: String, session_id: String, path: 
 /// "Limpar": apaga tela e histórico da aba (vale também em cmd, que ignora Ctrl+L).
 #[tauri::command]
 pub fn term_clear(app: AppHandle, conn: String, session_id: String) {
-    with_view(&app, &conn, &session_id, |v| { v.vt.process(b"\x1b[H\x1b[2J"); v.vt.screen_mut().clear_scrollback(); });
+    with_view(&app, &conn, &session_id, |v| { v.vt.process(b"\x1b[H\x1b[2J"); v.vt.screen_mut().clear_scrollback(); v.hint.clear(); });
 }
 
 /// Qualidade da conexão: tempo de ida e volta de um pedido leve ao host; `relay` só se sabe no local (false).
@@ -638,11 +709,11 @@ mod tests {
     fn tela_em_trechos_com_cor_e_cursor() {
         let mut vt = parser(2, 10);
         vt.process(b"\x1b[31mab\x1b[0m c\x1b[1;7mX");
-        let s = render(&vt);
+        let s = render(&vt, &[]);
         assert_eq!(s["rows"][0], json!([["ab", "#c50f1f", null, 0], [" c", null, null, 0], ["X", null, null, 9], [" ", null, null, 16]]));
         assert_eq!(s["rows"][1], json!([]));
         vt.process(b"\x1b[?25l\x1b[?1h");
-        let s = render(&vt);
+        let s = render(&vt, &[]);
         assert_eq!(s["rows"][0].as_array().unwrap().len(), 3);
         assert!(s["app_cursor"] == true);
         assert_eq!(color(vt100::Color::Idx(196)), "#ff0000");
@@ -653,7 +724,7 @@ mod tests {
     fn render_distingue_quebra_visual_e_preserva_espaco() {
         let mut vt = parser(4, 6);
         vt.process(b"abcde fgh\r\nA | B\r\nC | D");
-        let s = render(&vt);
+        let s = render(&vt, &[]);
         assert_eq!(s["wrapped"], json!([true, false, false, false]));
         assert_eq!(s["rows"][0][0][0], "abcde ");
     }
@@ -662,18 +733,207 @@ mod tests {
     fn export_une_linha_quebrada_e_limpar_apaga() {
         let mut vt = parser(3, 5);
         vt.process(b"abcdefgh\r\nxy\r\n1\r\n2\r\n3");
-        assert_eq!(export(&mut vt), "abcdefgh\nxy\n1\n2\n3");
+        assert_eq!(export(&mut vt, &[]), "abcdefgh\nxy\n1\n2\n3");
         vt.process(b"\x1b[H\x1b[2J");
         vt.screen_mut().clear_scrollback();
-        assert_eq!(export(&mut vt), "");
+        assert_eq!(export(&mut vt, &[]), "");
     }
 
     #[test]
     fn slice_conta_linhas_do_fim() {
         let mut vt = parser(3, 5);
         vt.process(b"a\r\nb\r\nc\r\nd\r\ne");
-        assert_eq!(slice(&mut vt, 3, 1), "b\nc\nd");
-        assert_eq!(slice(&mut vt, 99, 0), "a\nb\nc\nd\ne");
+        assert_eq!(slice(&mut vt, &[], 3, 1), "b\nc\nd");
+        assert_eq!(slice(&mut vt, &[], 99, 0), "a\nb\nc\nd\ne");
+    }
+
+    #[test]
+    fn snapshot_restaura_marca_de_wrap_ate_a_linha_mudar() {
+        // 064: o host manda a tela por posição (sem a marca, como `Screen::snapshot`) e `wrapped` por linha
+        const SNAP: &[u8] = b"\x1b[1Hhttps://ex\x1b[2H.com/a/b\x1b[4H  x y";
+        let mut v = view(parser(4, 10));
+        restore(&mut v, SNAP, Some(&json!([true, false, false, false])), 5);
+        assert_eq!(join(lines(&mut v.vt, &v.hint)), "https://ex.com/a/b\n\n  x y");
+        assert_eq!(render(&v.vt, &v.hint)["wrapped"], json!([true, false, false, false]));
+        // saída nova reescreve a linha 0: a marca dela cai
+        feed(&mut v, 5, b"\x1b[1;1Hzzzzzzzzzz\x1b[4;1H");
+        assert_eq!(render(&v.vt, &v.hint)["wrapped"], json!([false, false, false, false]));
+        // host antigo: sem `wrapped`, comportamento de antes
+        let mut v = view(parser(4, 10));
+        restore(&mut v, SNAP, None, 0);
+        assert_eq!(join(lines(&mut v.vt, &v.hint)), "https://ex\n.com/a/b\n\n  x y");
+        // DECSTBM + DECOM: bytes do host restauram a região e o cursor; os bits não mexem neles
+        let mut v = view(parser(5, 6));
+        restore(&mut v, b"\x1b[2;4r\x1b[?6h\x1b[3;3H", Some(&json!([false, true, false, false, false])), 0);
+        let mut w = parser(5, 6);
+        w.process(b"\x1b[2;4r\x1b[?6h\x1b[3;3H");
+        assert_eq!(v.vt.screen().cursor_position(), w.screen().cursor_position());
+        feed(&mut v, 0, b"X");
+        w.process(b"X");
+        assert_eq!(v.vt.screen().contents(), w.screen().contents(), "DECOM/margem seguem valendo");
+    }
+
+    #[test]
+    fn marca_restaurada_nao_migra_para_outra_linha_ao_rolar() {
+        // 064 sep30: host 10x5 com `$ x\r\n` + 30 `=` + `\r\nend`; depois chega `\r\n$ `
+        let (v, w) = caso(b"$ x\r\n==============================\r\nend", &[b"\r\n$ "]);
+        assert_eq!(v, w);
+        assert_eq!(v, "$ x\n==============================\nend\n$");
+    }
+
+    /// Host 10x5 gera o snapshot de `pre` (sem marca no parser, como `Screen::snapshot`, e `wrapped` por linha);
+    /// o app restaura e recebe `rest`. Devolve (cópia do app, cópia de um parser que recebeu tudo).
+    fn caso(pre: &[u8], rest: &[&[u8]]) -> (String, String) {
+        let mut h = parser(5, 10);
+        h.process(pre);
+        let s = h.screen();
+        let snap: String = s.rows(0, 10).enumerate().map(|(i, l)| format!("\x1b[{}H{l}", i + 1)).collect();
+        let (y, x) = s.cursor_position();
+        let marks: Vec<bool> = (0..5).map(|r| s.row_wrapped(r)).collect();
+        let mut v = view(parser(5, 10));
+        restore(&mut v, format!("{snap}\x1b[{};{}H", y + 1, x + 1).as_bytes(), Some(&json!(marks)), 0);
+        let mut w = parser(5, 10);
+        w.process(pre);
+        w.screen_mut().clear_scrollback();
+        for r in rest { let o = v.next; feed(&mut v, o, r); w.process(r); }
+        (export(&mut v.vt, &v.hint), export(&mut w, &[]))
+    }
+
+    #[test]
+    fn marca_restaurada_sobrevive_a_saidas_comuns() {
+        let (v, w) = caso(b"$ x\r\n==============================\r\nend", &[b"\r\n$ ls\r\na\r\n", b"b\r\n$ "]);
+        assert_eq!(v, w);
+        assert!(v.contains("=============================="), "{v}");
+    }
+
+    #[test]
+    fn marca_cai_quando_rolagem_nao_e_exata() {
+        const PRE: &[u8] = b"$ x\r\n==============================\r\nend";
+        let casos: [&[&[u8]]; 8] = [
+            &[b"\x1b[1;3r\x1b[3H\r\n\r\n$ "],          // DECSTBM
+            &[b"\x1b[1H\x1b[2L\x1b[5H$ "],             // IL
+            &[b"\x1b[1H\x1b[M\x1b[5H$ "],              // DL
+            &[b"\x1b[1H\x1bM\x1b[5H$ "],               // RI
+            &[b"\x1b[2S$ "],                           // SU
+            &[b"\x1b[?1049h\r\n\r\n\x1b[?1049l$ "],    // tela alternativa
+            &[b"\x1b[1H\x1b[", b"2L\x1b[5H$ "],         // escape partido entre dois feed
+            &[b"\x1bc\r\nz"],                          // RIS
+        ];
+        for (i, r) in casos.iter().enumerate() {
+            let (v, w) = caso(PRE, r);
+            // mesmo texto; toda quebra real da referência também é quebra na cópia (nunca junta a mais)
+            assert_eq!(v.replace('\n', ""), w.replace('\n', ""), "caso {i}");
+            let cortes = |t: &str| t.split('\n').scan(0, |n, l| { *n += l.len(); Some(*n) }).collect::<Vec<_>>();
+            let cv = cortes(&v);
+            assert!(cortes(&w).iter().all(|c| cv.contains(c)), "caso {i}: {v:?} junta mais que {w:?}");
+        }
+    }
+
+    /// Como `caso`, com tamanho e scrollback livres; `rest` em trechos (escape pode partir entre eles).
+    /// Terceiro: a mesma restauração sem `wrapped` (host antigo), para separar o que é da marca.
+    fn caso_em(rows: u16, cols: u16, sb: usize, pre: &[u8], rest: &[&[u8]]) -> (String, String, String) {
+        let mut h = vt100::Parser::new(nz(rows), nz(cols), sb);
+        h.process(pre);
+        let s = h.screen();
+        let snap: String = s.rows(0, cols).enumerate().map(|(i, l)| format!("\x1b[{}H{l}", i + 1)).collect();
+        let (y, x) = s.cursor_position();
+        let marks: Vec<bool> = (0..rows).map(|r| s.row_wrapped(r)).collect();
+        let snap = format!("{snap}\x1b[{};{}H", y + 1, x + 1);
+        let mut v = view(vt100::Parser::new(nz(rows), nz(cols), sb));
+        restore(&mut v, snap.as_bytes(), Some(&json!(marks)), 0);
+        let mut z = vt100::Parser::new(nz(rows), nz(cols), sb);
+        z.process(snap.as_bytes());
+        let mut w = vt100::Parser::new(nz(rows), nz(cols), sb);
+        w.process(pre);
+        w.screen_mut().clear_scrollback();
+        for r in rest { let o = v.next; feed(&mut v, o, r); w.process(r); z.process(r); }
+        (export(&mut v.vt, &v.hint), export(&mut w, &[]), export(&mut z, &[]))
+    }
+
+    /// Toda quebra real da referência `w` aparece na cópia `v` (quebra a mais é aceitável). Espaços não contam.
+    fn sem_juncao(v: &str, w: &str) -> bool {
+        let cortes = |t: &str| t.split('\n').scan(0, |n, l| { *n += l.chars().filter(|c| *c != ' ').count(); Some(*n) }).collect::<Vec<_>>();
+        let cv = cortes(v);
+        cortes(w).iter().all(|c| cv.contains(c))
+    }
+
+    #[test]
+    fn apagar_e_reescrever_linha_marcada_nao_junta() {
+        // verificação do 064: o terminal real limpa o wrap ao apagar; texto igual depois não pode reviver a marca
+        for (rows, cols) in [(3u16, 10u16), (60, 200)] {
+            let long = "a".repeat(cols as usize) + "bc";
+            let pre = format!("$ x\r\n{long}\r\nend");
+            let first = &long[..cols as usize];
+            for apaga in ["\x1b[K", "\x1b[2K", "\x1b[J", "\x1b[X", "\x1b[P", "\x1b[@"] {
+                let x = if apaga == "\x1b[X" { format!("\x1b[{cols}X") } else { apaga.to_string() };
+                let l = if rows == 3 { 1 } else { 2 }; // em 10x3 "$ x" já rolou: a linha longa está na 1
+                let rest = format!("\x1b[{l};1H{x}\x1b[{l};1H{first}\x1b[{};1Hbc", l + 1);
+                let (v, w, _) = caso_em(rows, cols, 100, pre.as_bytes(), &[rest.as_bytes()]);
+                assert!(sem_juncao(&v, &w), "{rows}x{cols} {apaga:?}: {v:?} junta mais que {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn diferencial_contra_parser_de_referencia() {
+        let mut x: u64 = 0x064_0036;
+        let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+        const ESC: [&str; 34] = ["\r\n", "\r\n", "\r", "\n", "\x1b[K", "\x1b[1K", "\x1b[2K", "\x1b[J", "\x1b[1J", "\x1b[2J",
+            "\x1b[X", "\x1b[3X", "\x1b[P", "\x1b[2P", "\x1b[@", "\x1b[2@", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[3D", "\x1b[31m",
+            "\x1b[?7l", "\x1b[?7h", "\x1b[?6h", "\x1b[?6l", "\x1b[s", "\x1b[u", "\x1b7", "\x1b8", "\x1b[6n", "\x1b[2;3r",
+            "\x1b[L", "\x1b[M", "\x1bM"];
+        const RARO: [&str; 6] = ["\x1b[S", "\x1b[T", "\x1b[?1049h", "\x1b[?1049l", "\x1bc", "\x1bD"];
+        let mut iguais = 0;
+        for i in 0..6000 {
+            let (rows, cols, sb) = (2 + rnd(4) as u16, 4 + rnd(8) as u16, 2 + rnd(6));
+            let txt = |rnd: &mut dyn FnMut(usize) -> usize| { let k = 1 + rnd(3) / 2; (0..1 + rnd(2 * cols as usize)).map(|_| (b'a' + rnd(k) as u8) as char).collect::<String>() };
+            let pre: String = (0..1 + rnd(6)).map(|_| if rnd(2) == 0 { "\r\n".to_string() } else { txt(&mut rnd) }).collect();
+            let mut rest = String::new();
+            for _ in 0..rnd(8) {
+                rest += &match rnd(10) {
+                    0..=3 => txt(&mut rnd),
+                    4..=7 => ESC[rnd(ESC.len())].to_string(),
+                    8 => format!("\x1b[{};1H", 1 + rnd(rows as usize)),
+                    _ => if rnd(4) == 0 { RARO[rnd(RARO.len())].to_string() } else {
+                        // apaga e reescreve a mesma linha com o texto de antes
+                        let r = 1 + rnd(rows as usize);
+                        format!("\x1b[{r};1H{}\x1b[{r};1H{}", ESC[4 + rnd(16)], "a".repeat(cols as usize))
+                    },
+                };
+            }
+            let b = rest.as_bytes();
+            let cut = if b.is_empty() { 0 } else { rnd(b.len() + 1) };
+            let (v, w, z) = caso_em(rows, cols, sb, pre.as_bytes(), &[&b[..cut], &b[cut..]]);
+            // `z`: mesma restauração sem marcas. O snapshot por posição não leva wrap pendente nem DECAWM;
+            // diferença que já existe sem marca não é da marca. Só conta junção que a marca criou.
+            let t = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            if t(&z) != t(&w) { continue; } // o próprio snapshot já divergiu no texto (wrap pendente): nada a comparar
+            iguais += 1;
+            assert!(sem_juncao(&v, &w) || !sem_juncao(&z, &w) && sem_juncao(&v, &z), "caso {i} {rows}x{cols} sb={sb} pre={pre:?} rest={rest:?}: {v:?} junta mais que {w:?}");
+        }
+        assert!(iguais > 5000, "só {iguais} casos comparáveis");
+    }
+
+    #[test]
+    fn marca_cai_com_scrollback_cheio() {
+        let mut v = view(vt100::Parser::new(nz(5), nz(10), 2));
+        restore(&mut v, b"\x1b[1H$ x\x1b[2H==========\x1b[3H==========\x1b[4H==========\x1b[5Hend", Some(&json!([false, true, true, false, false])), 0);
+        feed(&mut v, 0, b"\r\n1\r\n2\r\n3\r\n4");
+        assert!(v.hint.is_empty());
+        assert!(!export(&mut v.vt, &v.hint).contains("end1"));
+    }
+
+    #[test]
+    fn restore_processa_bytes_com_margem() {
+        // `contents_diff` não leva DECSTBM: a rolagem abaixo sairia fora da região
+        const SNAP: &[u8] = b"\x1b[2;4r\x1b[1H1\x1b[2H2\x1b[3H3\x1b[4H4\x1b[5H5\x1b[4;1H";
+        let mut v = view(parser(5, 6));
+        restore(&mut v, SNAP, None, 0);
+        feed(&mut v, 0, b"\r\nX");
+        let mut w = parser(5, 6);
+        w.process(SNAP);
+        w.process(b"\r\nX");
+        assert_eq!(v.vt.screen().contents(), w.screen().contents());
     }
 
     #[test]
@@ -690,7 +950,7 @@ mod tests {
         let mut vt = parser(2, 10);
         vt.process(b"a\r\nb\r\nc\r\nd");
         vt.screen_mut().set_scrollback(1);
-        assert_eq!(export(&mut vt), "a\nb\nc\nd");
+        assert_eq!(export(&mut vt, &[]), "a\nb\nc\nd");
         assert_eq!(vt.screen().scrollback(), 1, "rolagem da aba preservada");
     }
 

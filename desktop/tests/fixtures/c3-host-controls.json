@@ -78,7 +78,7 @@
     {
       "name": "screen_snapshot",
       "result": "ok",
-      "text": "{\"cols\":80,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"G1s_MjVoG1ttG1tIG1tKG1szMW1oaRs-G1s_MWwbWz8yMDA0bBtbMWQbWzFHGzcbWzFkG1szRxtbbRtbMzFt\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1}"
+      "text": "{\"cols\":80,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"G1s_MjVoG1ttG1tIG1tKG1szMW1oaRs-G1s_MWwbWz8yMDA0bBtbMWQbWzFHGzcbWzFkG1szRxtbbRtbMzFt\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1,\"wrapped\":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]}"
     },
     {
       "name": "cwd_null",
@@ -148,17 +148,17 @@
     {
       "name": "snapshot_data_padding",
       "result": "INVALID_MESSAGE",
-      "text": "{\"cols\":80,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"aGk=\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1}"
+      "text": "{\"cols\":80,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"aGk=\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1,\"wrapped\":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]}"
     },
     {
       "name": "snapshot_data_base64_padrao",
       "result": "INVALID_MESSAGE",
-      "text": "{\"cols\":80,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"+/+/\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1}"
+      "text": "{\"cols\":80,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"+/+/\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1,\"wrapped\":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]}"
     },
     {
       "name": "snapshot_cols_1001",
       "result": "INVALID_MESSAGE",
-      "text": "{\"cols\":1001,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"G1s_MjVoG1ttG1tIG1tKG1szMW1oaRs-G1s_MWwbWz8yMDA0bBtbMWQbWzFHGzcbWzFkG1szRxtbbRtbMzFt\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1}"
+      "text": "{\"cols\":1001,\"connection_id\":\"9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d\",\"data\":\"G1s_MjVoG1ttG1tIG1tKG1szMW1oaRs-G1s_MWwbWz8yMDA0bBtbMWQbWzFHGzcbWzFkG1szRxtbbRtbMzFt\",\"offset\":\"10\",\"rows\":24,\"session_id\":\"0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e\",\"type\":\"screen_snapshot\",\"v\":1,\"wrapped\":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]}"
     },
     {
       "name": "exited_sem_final",
