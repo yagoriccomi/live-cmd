@@ -1,4 +1,4 @@
-async function measure(h, el, ph) {
+export async function measure(h, el, ph) {
   const shot = () => h.wd('GET', `/element/${el['element-6066-11e4-a52e-4f735466cecf']}/screenshot`);
   const geometry = `const e=arguments[0], r=e.getBoundingClientRect(), scroll=[];
     for(let p=e.parentElement;p;p=p.parentElement) scroll.push([p.scrollLeft,p.scrollTop]);
@@ -77,5 +77,8 @@ export default async h => {
     }
     } finally { if(nav==='nav-term') await h.js(`renderSidebar=window.__render014; delete window.__render014; renderSidebar()`); }
   }
+  // Devolve a tela de terminais: os specs seguintes partem da barra lateral visível.
+  await h.click('#nav-term');
+  await h.until(`return document.querySelector('#sidebar')?.checkVisibility()`,5000);
   h.eq(failures,[],'WCAG AA');
 };

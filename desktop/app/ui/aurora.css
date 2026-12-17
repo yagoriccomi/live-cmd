@@ -15,7 +15,7 @@
   --ink:#2a1460; --chip:rgb(255 255 255 / .1); --card:rgb(255 255 255 / .05); --card-on:#fff; --card-on-ink:#2a1460;
   --hero-bg:linear-gradient(135deg, color-mix(in srgb, var(--accent) 87%, transparent), #ff4fd8aa); --hero-ink:#fff;
   --hero-line:rgb(255 255 255 / .45); --hero-glow:0 0 40px #ff4fd866;
-  --hero-btn:rgb(255 255 255 / .12); --hero-btn-ink:#f4efff; --hero-btn-1:#fff; --hero-btn-1-ink:#2a1460;
+  --hero-btn:rgb(10 4 30 / .55); --hero-btn-ink:#f4efff; --hero-btn-1:#fff; --hero-btn-1-ink:#2a1460;
   --tile:rgb(255 255 255 / .13); --term-card:rgb(10 4 30 / .55); --badge:#5ef2b0; --badge-ink:#1a1030;
   --grad:linear-gradient(135deg, var(--accent), #ff4fd8); --grad-glow:0 0 22px #ff4fd888; --grad-ink:#fff; --off:#cdc3ea;
   --term-bg:transparent; --term-fg:#e6dcff;
@@ -293,7 +293,7 @@ body.term-body { font-family:var(--font); line-height:normal; }
   --bg:#0a1430; --accent:#3c6cff; --text-muted:#c4d4ff; --border:rgb(150 190 255 / .5); --term-sel:#1f4fd0; --term-fg:#dce8ff;
   --glass-line:rgb(150 200 255 / .5); --glass-glow:0 0 28px rgb(60 108 255 / .35), inset 0 1px 0 rgb(255 255 255 / .22);
   --shadow:0 0 28px rgb(60 108 255 / .35); --glow:0 0 28px rgb(60 108 255 / .35), inset 0 1px 0 rgb(255 255 255 / .3);
-  --hero-bg:linear-gradient(135deg, color-mix(in srgb, #3c6cff 87%, transparent), #22d3eeaa); --hero-glow:0 0 40px #22d3ee66;
+  --hero-bg:linear-gradient(135deg, color-mix(in srgb, #3c6cff 87%, transparent), #0e7490cc); --hero-glow:0 0 40px #22d3ee66;
   --grad:linear-gradient(135deg, #3c6cff, #22d3ee); --grad-glow:0 0 22px #22d3ee88;
   --ink:#0a1f5c; --card-on-ink:#0a1f5c; --hero-btn-1-ink:#0a1f5c; --off:#7f93c8;
 }
@@ -352,6 +352,8 @@ body.term-body { font-family:var(--font); line-height:normal; }
 .term-bar .fold[aria-pressed=true], .side-head .fold[aria-pressed=true] { background:var(--card-on); color:var(--card-on-ink); }
 .aurora-pane .device-row:is(:hover, :focus-within) button { opacity:1; pointer-events:auto; }
 .card-st.dot-ok { color:var(--ok); }
+/* Card selecionado (fundo claro): status herda a tinta do card; o verde some no branco. */
+[aria-current=true] :is(.card-st.ok, .card-st.dot-ok) { color:inherit; }
 #pair-pane .code-only { display:none; }
 #pair-pane[data-view=code] .code-only { display:block; }
 #pair-pane[data-view=code] #qr-box, #pair-pane[data-view=code] #pair-hint { display:none; }
@@ -428,3 +430,5 @@ ul.keys li:first-child { border-top:0; }
 :root:not([data-theme=light]):not([data-theme=contrast]) .menu { background:#24164a; }
 /* 025: na lista o ícone ocupa a altura útil do card; inicial na metade do ícone. */
 .sidebar .ag-ico { width:40px; height:40px; font-size:20px; flex:none; }
+/* Contraste (090): no vidro escuro o acento puro não chega a 4,5:1; link usa o texto secundário. */
+:root:not([data-theme=light]):not([data-theme=contrast]) .btn-link { color:var(--text-muted); }
