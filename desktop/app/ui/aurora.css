@@ -96,6 +96,7 @@ body.term-body { font-family:var(--font); line-height:normal; }
 .card-chips .chip { font-size:11px; padding:var(--sp-2) var(--sp-6); border-radius:var(--r-pill); background:var(--chip); cursor:copy; white-space:nowrap; }
 .card-chips .chip:hover { filter:brightness(1.15); }
 .card-s:empty::before { content:"\00a0"; }
+.card-waiting:not([hidden]) { display:block; padding:var(--sp-2) var(--sp-8); font-size:11px; overflow-wrap:anywhere; }
 .card-st { font-size:11px; font-weight:700; white-space:nowrap; margin-left:auto; }
 .card-st.muted { color:var(--off); }
 [aria-current=true] .card-s, [aria-current=true] .card-st { color:inherit; }

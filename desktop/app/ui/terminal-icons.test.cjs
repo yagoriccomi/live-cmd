@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, 'terminal.js'), 'utf8');
 const iconCode = source.slice(source.indexOf('const KIND_ICON'), source.indexOf('// Menu do card'));
-const connCode = source.slice(source.indexOf('listen("term-conn"'), source.indexOf('// ---------- Teclado ----------'));
+const connCode = source.slice(source.indexOf('listen("term-conn", async'), source.indexOf('// ---------- Teclado ----------'));
 const document = { activeElement: null, contains: node => [...elements.values()].includes(node) };
 const el = (_, className, textContent) => ({
   className, textContent, style: {}, dataset: {}, classList: { add() {} }, children: [], setAttribute() {}, removeAttribute() {}, addEventListener() {},

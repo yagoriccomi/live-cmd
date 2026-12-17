@@ -426,6 +426,17 @@ impl Hub {
         if self.ssh.contains_key(sid) { return "SSH".into(); }
         self.prof.get(sid).and_then(|p| self.profiles.iter().find(|x| &x.0 == p)).map(|x| x.1.label.clone()).unwrap_or_default()
     }
+    // Só o transporte local chama este snapshot; o protocolo de peers não o reconhece.
+    fn local_waiting_snapshot(&mut self, conn: ConnId) -> Value {
+        self.waiting_subs.insert(conn);
+        let sessions: Vec<_> = self.s.list().into_iter().filter_map(|s| {
+            let id = s["session_id"].as_str()?;
+            let sid = auth::uuid_bytes(id)?;
+            (s["state"] != "exited" && self.waiting.contains(&sid)).then(|| id.to_owned())
+        }).collect();
+        json!({"type":"local_waiting_snapshot_ok","sessions":sessions})
+    }
+
     /// Mudou o "esperando confirmação" do agente: avisa as conexões inscritas e a tela desktop.
     fn set_waiting(&mut self, sid: Sid, on: bool) {
         if on == self.waiting.contains(&sid) { return; }
@@ -1611,6 +1622,30 @@ async fn presence(i: &Inner) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_waiting_snapshot_includes_session_beyond_agent_list_cutoff() {
+        use super::*;
+        struct Fake;
+        impl session::Pty for Fake {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<()> { Ok(()) }
+            fn resize(&mut self, _: u16, _: u16) -> std::io::Result<()> { Ok(()) }
+            fn kill(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let mut h = Hub::default();
+        let sid = h.s.create(Box::new(Fake), None, 80, 24, 0).unwrap();
+        let id = proto::uuid_str(&sid);
+        let mut agents: Vec<_> = (0..256).map(|_| extras::Agent {
+            session_id: [0; 16], agent: "codex".into(), args: "x".repeat(1024), label: "x".repeat(1024),
+            cwd: Some("x".repeat(1024)), state: extras::AgentState::Saved, waiting: false, last_activity_ms: 0, profile_id: None,
+        }).collect();
+        agents.push(extras::Agent { session_id: sid, state: extras::AgentState::Running, waiting: true, ..agents[0].clone() });
+        let legacy = extras::agent_list_ok(&agents, true);
+        assert!(!legacy["agents"].as_array().unwrap().iter().any(|a| a["session_id"] == id));
+        h.waiting.insert(sid);
+        h.waiting.insert([0; 16]); // registro sem card não entra
+        assert_eq!(h.local_waiting_snapshot(1)["sessions"], json!([id]));
+        assert!(h.waiting_subs.contains(&1));
+    }
     /// 037: o log de INVALID_MESSAGE traz só o tipo, nunca o conteúdo.
     #[test]
     fn rejected_kind_so_tipo() {

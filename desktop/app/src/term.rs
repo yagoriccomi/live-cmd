@@ -204,6 +204,11 @@ fn on_event(app: &AppHandle, conn: &str, e: ClientEvent) {
             if conn != LOCAL { crate::hist::record_cwd(app, &key(conn, c["session_id"].as_str().unwrap_or_default()), c["cwd"].as_str()); }
             let _ = app.emit_to(WIN, "term-cwd", json!({ "key": key(conn, c["session_id"].as_str().unwrap_or_default()), "cwd": c["cwd"] }));
         }
+        ClientEvent::Control(c) if conn == LOCAL && c["type"] == "agent_waiting" => {
+            if let (Some(id), Some(waiting)) = (c["session_id"].as_str(), c["waiting"].as_bool()) {
+                let _ = app.emit_to(WIN, "term-waiting", json!({ "session_id": id, "waiting": waiting }));
+            }
+        }
         ClientEvent::Control(_) => {}
         ClientEvent::Exited { session_id, code } => { let _ = app.emit_to(WIN, "term-exited", json!({ "key": key(conn, &session_id), "code": code })); }
         ClientEvent::Connecting { attempt } => set_state(app, conn, json!({ "state": "connecting", "attempt": attempt })),
@@ -277,6 +282,59 @@ fn with_view(app: &AppHandle, conn: &str, sid: &str, f: impl FnOnce(&mut View)) 
     let t = app.state::<Term>();
     let k = key(conn, sid);
     if let Some(v) = t.views.lock().unwrap().get_mut(&k) { f(v); t.dirty.lock().unwrap().insert(k); }
+}
+
+/// Snapshot local que também inscreve este pipe nas mudanças de espera, sem anexar sessões.
+#[tauri::command(async)]
+pub fn term_waiting(app: AppHandle) -> Result<Value, String> {
+    let c = client(&app, LOCAL)?;
+    waiting_ids(|body| c.request(body))
+}
+
+fn waiting_ids(mut request: impl FnMut(Value) -> Result<Value, String>) -> Result<Value, String> {
+    let v = match request(json!({ "type": "local_waiting_snapshot" })) {
+        Err(e) if e == "INVALID_MESSAGE" => {
+            // v0.2.7: ext subscribes to agent_waiting; the capped list only confirms included IDs.
+            let legacy = request(json!({ "type": "agent_list", "api": 1, "ext": true }))?;
+            if legacy["type"] != "agent_list_ok" || legacy["api"] != 1 {
+                return Err("INVALID_MESSAGE".into());
+            }
+            let ids = legacy["agents"].as_array().ok_or("INVALID_MESSAGE")?.iter()
+                .filter(|a| a["state"] == "waiting")
+                .map(|a| a["session_id"].as_str().ok_or("INVALID_MESSAGE"))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(json!({ "complete": false, "ids": ids }));
+        }
+        result => result?,
+    };
+    if v["type"] != "local_waiting_snapshot_ok" {
+        return Err("INVALID_MESSAGE".into());
+    }
+    let ids = v["sessions"].as_array().ok_or("INVALID_MESSAGE")?;
+    if !ids.iter().all(Value::is_string) {
+        return Err("INVALID_MESSAGE".into());
+    }
+    Ok(json!({ "complete": true, "ids": ids }))
+}
+
+#[test]
+fn waiting_ids_uses_only_positive_legacy_signals() {
+    let mut replies = [
+        (json!({ "type": "local_waiting_snapshot" }), Err("INVALID_MESSAGE".into())),
+        (json!({ "type": "agent_list", "api": 1, "ext": true }), Ok(json!({
+            "type": "agent_list_ok", "api": 1, "agents": [
+                { "session_id": "00000000-0000-4000-8000-000000000001", "state": "waiting" },
+                { "session_id": "00000000-0000-4000-8000-000000000002", "state": "running" }
+            ]
+        }))),
+    ].into_iter();
+    let result = waiting_ids(|body| {
+        let (expected, reply) = replies.next().unwrap();
+        assert_eq!(body, expected);
+        reply
+    });
+    assert_eq!(result, Ok(json!({ "complete": false, "ids": ["00000000-0000-4000-8000-000000000001"] })));
+    assert!(replies.next().is_none());
 }
 
 #[tauri::command(async)]

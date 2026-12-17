@@ -164,6 +164,9 @@ impl Client {
         let rid = uuid_v4()?;
         let reply = match &self.wire {
             Wire::Local { conn, pk, .. } => {
+                if body["type"] == "local_waiting_snapshot" {
+                    return Ok(hub().local_waiting_snapshot(*conn));
+                }
                 let mut m = body;
                 m["v"] = 1.into(); m["connection_id"] = "local".into(); m["request_id"] = rid.as_str().into();
                 let Control::Request { req, .. } = proto::parse_control(&m.to_string(), "local").map_err(|e| e.code())? else { return Err("INVALID_MESSAGE".into()) };

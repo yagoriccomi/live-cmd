@@ -571,6 +571,48 @@ const sshOf = (t) => t?.conn === LOCAL ? conns[LOCAL].sessions.find((s) => s.ses
 const sshGit = {}; // git da pasta remota por aba SSH (ssh_git)
 
 // ---------- Lista lateral ----------
+// Estado local de confirmação.
+let waiting = new Set();
+function updateWaitingNotices() {
+  for (const notice of $("local-ul").querySelectorAll("[data-waiting-sid]")) {
+    notice.hidden = !waiting.has(notice.dataset.waitingSid);
+  }
+}
+async function watchWaiting() {
+  let connected = true, pending;
+  const update = async () => {
+    // Preserve the latest event per ID while this snapshot is in flight.
+    const changes = pending = new Map();
+    const snapshot = await invoke("term_waiting").catch(() => null);
+    if (pending !== changes) return;
+    pending = undefined;
+    if (!snapshot || typeof snapshot.complete !== "boolean" || !Array.isArray(snapshot.ids)) return;
+    if (snapshot.complete) waiting = new Set();
+    for (const id of snapshot.ids) waiting.add(id);
+    for (const [id, on] of changes) apply(id, on);
+    updateWaitingNotices();
+  };
+  const apply = (id, on) => on ? waiting.add(id) : waiting.delete(id);
+  await Promise.all([
+    listen("term-waiting", ({ payload }) => {
+      const { session_id: id, waiting: on } = payload ?? {};
+      if (!connected || typeof id !== "string" || !id || typeof on !== "boolean") return;
+      pending?.set(id, on);
+      apply(id, on);
+      updateWaitingNotices();
+    }),
+    listen("term-conn", ({ payload }) => {
+      if (payload.conn !== LOCAL) return;
+      connected = payload.state === "ready";
+      if (connected) return update();
+      pending = undefined;
+      waiting.clear();
+      updateWaitingNotices();
+    }),
+  ]);
+  if (connected && !pending) void update();
+}
+
 async function refresh(conn) {
   try {
     const v = await invoke("term_list", { conn });
@@ -724,6 +766,12 @@ function sessionItem(conn, s) {
     else if (e.key === "Delete") { e.preventDefault(); endSession(conn, s); }
   };
   li.append(b);
+  if (conn === LOCAL && s.state !== "exited") {
+    const notice = el("span", "card-waiting", "Possível pedido de confirmação");
+    notice.dataset.waitingSid = s.session_id;
+    notice.hidden = !waiting.has(s.session_id);
+    li.append(notice);
+  }
   li.onpointerdown = (e) => { if (e.button === 0 && !e.target.closest("input")) cardDrag = { li, conn, sid: s.session_id, x: e.clientX, y: e.clientY, on: false }; };
   dropTarget(li, conn, () => groupKey(conn, s), s.session_id);
   return li;
@@ -2029,6 +2077,7 @@ try { saved = JSON.parse(localStorage.getItem("tabs-state") || "{}") || {}; } ca
 resumeKey = saved.active ?? null;
 resumePane = saved.focusPane ?? 0;
 if (Array.isArray(saved.tabs)) pendingTabs = saved.tabs.map((tab, index) => ({ tab, index }));
+void watchWaiting();
 const localStartup = refresh(LOCAL).then(() => {
   if (!Array.isArray(saved.tabs)) {
     const order = [...(saved.order || [])];
