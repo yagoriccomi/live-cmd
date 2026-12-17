@@ -8,7 +8,9 @@ pub mod migr_chat;
 pub mod ipc;
 mod files;
 pub mod migr;
-pub mod migr_apply;
+// Sem isolamento de escrita C4, não habilitar staging nem aplicação no host.
+#[cfg(test)]
+mod migr_apply;
 mod proto;
 mod screen;
 mod session;
@@ -96,14 +98,29 @@ async fn ice_pair(pc: &impl PeerConnection) -> String {
         _ => "?".into(),
     }
 }
-fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
-    // Acima de PAUSE o envio de saída já para (C3 §6); o limite só evita `send` bloqueante no loop.
+#[cfg(test)]
+fn loopback_peer() -> PeerConnectionBuilder<&'static str> {
     PeerConnectionBuilder::new()
-        // Teste não lê a pasta de dados real do PC.
-        .with_configuration(ice_config(RTCConfigurationBuilder::new().with_certificates(vec![cert]),
-            if cfg!(test) { None } else { default_data_dir().ok() }.as_deref(), unix_now()).build())
-        .with_udp_addrs(vec!["0.0.0.0:0", "127.0.0.1:0"]).with_data_channel_send_buffer_limit(PAUSE + (1 << 20))
+        .with_setting_engine(SettingEngineBuilder::new()
+            .with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::Disabled)
+            .build())
+        .with_udp_addrs(vec!["127.0.0.1:0"])
 }
+
+fn peer(cert: RTCCertificate) -> PeerConnectionBuilder<&'static str> {
+    let config = RTCConfigurationBuilder::new().with_certificates(vec![cert]);
+    // Testes locais não escutam fora do loopback nem consultam STUN/TURN ou dados reais.
+    #[cfg(test)]
+    let (builder, config) = (loopback_peer(), config);
+    #[cfg(not(test))]
+    let (builder, config) = (
+        PeerConnectionBuilder::new().with_udp_addrs(vec!["0.0.0.0:0", "127.0.0.1:0"]),
+        ice_config(config, default_data_dir().ok().as_deref(), unix_now()),
+    );
+    // Acima de PAUSE o envio de saída já para (C3 §6); o limite só evita `send` bloqueante no loop.
+    builder.with_configuration(config.build()).with_data_channel_send_buffer_limit(PAUSE + (1 << 20))
+}
+#[cfg(not(test))]
 fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 /// Configuração de TURN gravada pelo app em `turn-settings.json` (pasta de dados): caminho do `.env`.
@@ -1905,24 +1922,28 @@ TURN_TTL_S=21600
     #[tokio::test]
     async fn loopback_candidate() {
         let (tx, mut rx) = mpsc::channel(260);
-        let pc = PeerConnectionBuilder::new()
+        let (cert, _) = certificate().unwrap();
+        let pc = peer(cert)
             .with_handler(Arc::new(Handler { tx, failed: tokio::sync::Notify::new() }))
-            .with_udp_addrs(vec!["127.0.0.1:0"])
-            .with_data_channel_send_buffer_limit(32768).build().await.unwrap();
+            .build().await.unwrap();
+        assert!(pc.get_configuration().await.ice_servers().is_empty());
         let result = tokio::time::timeout(Duration::from_secs(5), async {
             pc.create_data_channel("pty-channel", None).await.unwrap();
             let offer = pc.create_offer(None).await.unwrap();
             pc.set_local_description(offer).await.unwrap();
+            let mut candidates = Vec::new();
             loop {
-                if let Some(Event::Ice(e)) = rx.recv().await {
-                    let candidate = e.candidate.to_json().unwrap();
-                    assert!(candidate.candidate.contains("127.0.0.1"));
-                    break;
+                match rx.recv().await.unwrap() {
+                    Event::Ice(e) => candidates.push(e.candidate.to_json().unwrap().candidate),
+                    Event::Gathered => break candidates,
+                    _ => {}
                 }
             }
         }).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), pc.close()).await;
-        assert!(result.is_ok(), "loopback ICE candidate unavailable");
+        let candidates = result.expect("coleta ICE local não terminou");
+        assert!(!candidates.is_empty());
+        assert!(candidates.iter().all(|c| c.split_whitespace().nth(4) == Some("127.0.0.1")), "{candidates:?}");
     }
     #[tokio::test]
     async fn loopback_backpressure() {
@@ -1940,11 +1961,9 @@ TURN_TTL_S=21600
         let mut peer_b = None;
         // Inclui construção e negociação; qualquer erro passa pelo cleanup abaixo.
         let result: Result<()> = tokio::time::timeout(Duration::from_secs(45), async {
-            peer_a = Some(PeerConnectionBuilder::new().with_handler(handler_a.clone())
-                .with_udp_addrs(vec!["127.0.0.1:0"])
+            peer_a = Some(loopback_peer().with_handler(handler_a.clone())
                 .with_data_channel_send_buffer_limit(BUFFER_LIMIT).build().await?);
-            peer_b = Some(PeerConnectionBuilder::new().with_handler(handler_b.clone())
-                .with_udp_addrs(vec!["127.0.0.1:0"])
+            peer_b = Some(loopback_peer().with_handler(handler_b.clone())
                 .with_data_channel_send_buffer_limit(BUFFER_LIMIT).build().await?);
             let a = peer_a.as_ref().ok_or("peer A ausente")?;
             let b = peer_b.as_ref().ok_or("peer B ausente")?;
