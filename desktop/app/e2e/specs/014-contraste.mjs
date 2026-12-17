@@ -72,6 +72,9 @@ export default async h => {
       }
       return nodes.map(e=>({el:e,name:e.id||e.className,ph:e.matches(':placeholder-shown')}))`,panel);
     for(const {el,name,ph} of items){
+      // Contraste vem da cor do texto, não de tarja opaca atrás do texto.
+      const bg=await h.js(`const e=arguments[0];return e.matches('.btn-primary,.btn-danger,input')?null:getComputedStyle(e).backgroundColor`,el);
+      if(bg && !bg.startsWith('rgba')) failures.push(`${name}: tarja ${bg}`);
       const ratio=await measure(h,el,ph);
       console.log(nav,name,ph?'placeholder':'texto',ratio);if(!(ratio>=4.5)) failures.push(`${name}: ${ratio}`);
     }
