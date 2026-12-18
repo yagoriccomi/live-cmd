@@ -60,6 +60,8 @@ export default async h => {
       await h.js(`dropCwds[active] ||= 'C:/Projetos'; return refresh(LOCAL)`);
       await h.until(`return [...document.querySelectorAll('#local-ul button[data-key]')].some(e=>e.dataset.key === active && e.querySelector('.card-s')?.textContent.trim())`);
     }
+    // "Carregando…" some quando a lista chega vazia: mede o estado final, não o transitório.
+    if(nav==='nav-agents') await h.until(`return !document.querySelector('#ag-state').textContent.startsWith('Carregando')`);
     // O refresh periódico substitui os nós entre as duas capturas do mesmo texto.
     if(nav==='nav-term') await h.js(`window.__render014=renderSidebar; renderSidebar=()=>{}`);
     try {
