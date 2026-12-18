@@ -101,7 +101,7 @@ pub fn agent_resume(app: AppHandle, conn: String, session_id: String, cols: u16,
     let profiles = list["profiles"].as_array().cloned().unwrap_or_default();
     let profile = profiles.iter().find(|p| p["profile_id"] == a.profile_id.as_str()).or(profiles.first())
         .and_then(|p| p["profile_id"].as_str()).ok_or("NOT_FOUND")?.to_owned();
-    let sid = term::term_create(app, conn, profile, a.label.clone(), cols, rows, a.cwd.clone(), Some(a.agent.clone()), Some(a.args.clone()), Some(session_id))?;
+    let sid = term::term_create(app, conn, profile, a.label.clone(), cols, rows, a.cwd.clone(), Some(a.agent.clone()), Some(a.args.clone()), Some(session_id), None, None)?;
     Ok(json!({ "session_id": sid, "label": a.label, "state": "running" }))
 }
 

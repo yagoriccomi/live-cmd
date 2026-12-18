@@ -18,15 +18,20 @@ impl Admin {
     /// Abre um terminal de administrador. `codigo`: obrigatório se a autorização não estiver válida.
     /// `uac` só roda com autorização válida; devolve o id da sessão criada pelo ajudante elevado.
     pub fn abrir(&mut self, segredo: Option<&Segredo>, codigo: Option<&str>, agora: u64, uac: impl FnOnce() -> Result<Sid, String>) -> Result<Sid, Erro> {
-        if !self.a.valida(agora) {
-            let s = segredo.ok_or(Erro::SemSegundoFator)?;
-            self.v.verifica(s, codigo.unwrap_or_default(), agora).map_err(Erro::Codigo)?;
-            self.a.conceder(agora, PRAZO_ADMIN);
-        }
+        if !self.a.valida(agora) { self.autorizar(segredo, codigo.unwrap_or_default(), agora)?; }
         let sid = uac().map_err(Erro::Uac)?;
         self.sids.insert(sid);
         Ok(sid)
     }
+    /// Desbloqueio (`admin_unlock`): confere o código e concede `PRAZO_ADMIN`. Devolve o fim (segundos Unix).
+    pub fn autorizar(&mut self, segredo: Option<&Segredo>, codigo: &str, agora: u64) -> Result<u64, Erro> {
+        let s = segredo.ok_or(Erro::SemSegundoFator)?;
+        self.v.verifica(s, codigo, agora).map_err(Erro::Codigo)?;
+        self.a.conceder(agora, PRAZO_ADMIN);
+        Ok(agora + PRAZO_ADMIN)
+    }
+    /// Fim da autorização, se ainda vale.
+    pub fn ate(&self, agora: u64) -> Option<u64> { self.a.ate(agora) }
     /// Entrada nesta sessão pode seguir? Sessão comum: sempre.
     pub fn entrada(&self, sid: &Sid, agora: u64) -> bool { !self.sids.contains(sid) || self.a.valida(agora) }
     pub fn e_admin(&self, sid: &Sid) -> bool { self.sids.contains(sid) }

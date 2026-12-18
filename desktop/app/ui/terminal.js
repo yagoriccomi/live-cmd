@@ -112,6 +112,7 @@ function updateBanner() {
   }
   if (st.state === "closed") return banner(st.code ? msg(st.code) : "Conexão encerrada.", "err", st.code === "REVOKED" ? [] : [["Reconectar", () => connectRemote(t.conn)]]);
   if (st.state === "off") return banner("Desconectado.", "warn", [["Conectar", () => connectRemote(t.conn)]]);
+  if (globalThis.adminBanner?.(t)) return;
   banner("");
 }
 
@@ -151,6 +152,7 @@ function renderTabs() {
     if (t.conn !== LOCAL) name.setAttribute("aria-label", t.title);
     name.ondblclick = (e) => { e.stopPropagation(); renameSession(t.conn, t.sid, name, t.label); };
     b.append(name);
+    globalThis.adminMark?.(b, t.conn, t.sid);
     if (busy.has(t.key)) b.append(actDot());
     b.oncontextmenu = (e) => { e.preventDefault(); menu(b, tabMenu(t, name)); };
     const x = el("span", "x", "×");
@@ -625,6 +627,8 @@ async function refresh(conn) {
     conns[conn].sessionsLoaded = true;
   } catch { if (conns[conn]) { conns[conn].sessions = []; conns[conn].sessionsLoaded = false; } }
   renderSidebar();
+  // 071: o marcador "Admin" da aba vem do `admin` da lista, que pode chegar depois de a aba abrir.
+  if (conns[conn]?.sessions?.some((s) => s.admin)) renderTabs();
   // Ordem/grupos chegam depois: host lento não segura a lista de sessões.
   // `layoutOf` já cria um vazio no primeiro desenho: a marca de "buscado" é separada (senão a ordem salva nunca vinha).
   // Falha (daemon ainda subindo após reiniciar) não marca: senão badges/ordem somem até reabrir o app.
@@ -755,6 +759,7 @@ function sessionItem(conn, s) {
   const tile = el("span", "tile", kind === "agent" ? null : KIND_ICON[kind]);
   if (kind === "agent") tile.append(agentIcon(conn, s.agent, (/\b(openclaude|claude|codex|antigravity)\b/i.exec(s.label)?.[1] || "?").toLowerCase()));
   b.append(tile, txt, st);
+  globalThis.adminMark?.(txt, conn, s.session_id);
   b.firstChild.setAttribute("aria-hidden", "true");
   if (busy.has(key)) b.append(actDot());
   // Clique deixa o foco no card (F2 renomeia); Enter no card abre com foco no terminal (itemKey).
@@ -1046,7 +1051,9 @@ async function profileMenu(anchor, conn) {
   const p = conns[conn].profiles;
   // #63: uma lista só, grupos "Shells" (perfis do host, cadastrados inclusive) e "Agentes" (da lista de Configurações > Agentes).
   menu(anchor, ["#Shells", ...(p.length ? p.map((x) => [x.label, () => newSession(conn, x)]) : [["Nenhum perfil disponível."]]),
-    "#Agentes", ...(agents.length ? agents.map((a) => [a.label, () => newAi(conn, undefined, a.id)]) : [["Nenhum agente configurado."]])]);
+    "#Agentes", ...(agents.length ? agents.map((a) => [a.label, () => newAi(conn, undefined, a.id)]) : [["Nenhum agente configurado."]]),
+    // 071: terminal de administrador só neste PC.
+    ...(conn === LOCAL && p.length ? ["#Administrador", ["🛡 Novo terminal como administrador", () => window.newAdmin(p[0])]] : [])]);
 }
 
 // Agente de IA: newAi(conn) mora em agents.js (formulário do ticket 019).

@@ -20,12 +20,15 @@ const MAX_URI: usize = 512;
 /// Lista única de erros (C2 §2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // nomes vêm dos códigos da spec
-pub enum Error { InvalidMessage, VersionUnsupported, Unauthorized, Revoked, Expired, LimitExceeded, NotFound, AlreadyExists, HashMismatch, IoError, ServerNotAllowed }
+pub enum Error { InvalidMessage, VersionUnsupported, Unauthorized, Revoked, Expired, LimitExceeded, NotFound, AlreadyExists, HashMismatch, IoError, ServerNotAllowed,
+    /// 071: segundo fator do terminal de administrador.
+    TotpNotSet, CodeInvalid, CodeReused, CodeBlocked }
 use Error::*;
-const CODES: [(Error, &str); 11] = [
+const CODES: [(Error, &str); 15] = [
     (InvalidMessage, "INVALID_MESSAGE"), (VersionUnsupported, "VERSION_UNSUPPORTED"), (Unauthorized, "UNAUTHORIZED"),
     (Revoked, "REVOKED"), (Expired, "EXPIRED"), (LimitExceeded, "LIMIT_EXCEEDED"), (NotFound, "NOT_FOUND"),
     (AlreadyExists, "ALREADY_EXISTS"), (HashMismatch, "HASH_MISMATCH"), (IoError, "IO_ERROR"), (ServerNotAllowed, "SERVER_NOT_ALLOWED"),
+    (TotpNotSet, "TOTP_NOT_SET"), (CodeInvalid, "CODE_INVALID"), (CodeReused, "CODE_REUSED"), (CodeBlocked, "CODE_BLOCKED"),
 ];
 impl Error {
     pub fn code(self) -> &'static str { CODES.iter().find(|c| c.0 == self).map(|c| c.1).unwrap_or("INVALID_MESSAGE") }

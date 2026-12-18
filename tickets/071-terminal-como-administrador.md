@@ -30,8 +30,14 @@ O app não tem código para elevar terminal (não há `runas`, manifesto `requir
 
 Decisões das perguntas para a spec: [`answers/2026_12_18 gerenciador-terminais-remoto 041.md`](../answers/2026_12_18%20gerenciador-terminais-remoto%20041.md). Elevação pelo aviso do UAC; reinício do app fecha o terminal de administrador.
 
-## Evidência (parcial, 2026-12-18)
-- Terminal comum de app elevado: `conpty.rs` cria o processo com token Safer "usuário comum" e integridade média (`CreateProcessAsUserW`) quando o processo está elevado. Prova automática: `cd desktop && cargo test --lib -- --ignored comum_de_app_elevado` num terminal "Como administrador" (exige `net session` falhar no filho). Ainda não rodado elevado.
-- Regra de autorização: `desktop/src/admin.rs` (`Admin::abrir/entrada/reinicio`, relógio injetado, sobre `totp.rs`). Testes: recusa antes do UAC sem código, entrada recusada após 4 h, reinício revoga e devolve os terminais a fechar. Vermelho visto (3 falhas com a checagem desligada) e verde.
-- Baterias: `cd desktop && cargo test` saida=0 (257 ok, 12 ignorados); `cd desktop/app && cargo test` saida=0 (57 ok); `node --test ui/` saida=0.
-- Falta: ajudante elevado (`--admin-pty` por `ShellExecuteExW runas` + pipe com ACL do usuário), ligar `Admin` ao caminho de entrada/criação do hub e ao reinício, pedido na UI e marcador no card e na aba. Por isso o Status não muda.
+## Evidência (2026-12-18, branch `exec/071-terminal-admin`)
+- Ajudante elevado: `live-cmd-termd --admin-pty <nome> <pid>` aberto por `ShellExecuteExW runas`; dois named pipes com SDDL só do usuário e rótulo de integridade média, `FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, pid conferido dos dois lados; pipe quebrado mata o shell (reinício fecha o terminal de administrador). Testes `adminpty` (echo pelos pipes, kill, protocolo).
+- Hub: `session_create` com `admin` e `code`, `admin_unlock`, `admin_status`, `admin_locked`, `admin_reset` no início do app. Regra única `Hub::admin_digita` (só conexão local e com autorização válida) em `input`, `history_run` e `agent_type`. Sessão de administrador fora do `sessions.json`. Testes `admin_tests` (5), um por regra.
+- App: cadastro do autenticador com QR em Configurações, "Perdi o celular" por `--totp-reset` com runas, aviso de UAC mudo, "Novo terminal como administrador" com pedido do código, marcador "Admin" com texto e `aria-label` no card e na aba, aviso "bloqueado" com "Digitar código".
+- `comum_de_app_elevado` rodado num processo elevado: ok (no comum `net session` falha, no de administrador passa).
+- e2e no app real em instância isolada: `cd desktop/app/e2e && E2E_INSTANCE=e2e071 E2E_PORT=4471 ONLY=100 node run.mjs` → `ok 101-terminal-admin.mjs`.
+- Baterias: `desktop` 270 ok, 12 ignorados; `desktop/app` 59 ok; `node --test ui/` 13 ok; clippy 0 erros. Verificação independente: PASS (depois da correção do `history_run`).
+- Falta, por isso o Status não muda:
+  - digitação de outro PC no terminal de administrador, que liga à autorização de 2 h da fatia 7 do 070 (decisão 045 item 3; a 0.2.10 espera);
+  - ligação completa do agente pelo MCP, depois que o Orquestrador integrar o 070;
+  - recusa real do UAC e "Perdi o celular" sem teste de verdade, porque este PC eleva sem aviso (`ConsentPromptBehaviorAdmin = 0`).

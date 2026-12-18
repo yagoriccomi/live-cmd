@@ -74,7 +74,9 @@ pub enum Req {
     /// `cwd`: pasta inicial opcional (precisa existir e ser diretório).
     /// `ssh`: abre o `ssh.exe` com esse destino no lugar do shell do perfil (exclui `agent`).
     /// `resume_id`: recria uma sessão de agente encerrada com o mesmo id e retoma a conversa (exige `agent`).
-    Create { profile_id: String, cols: u16, rows: u16, label: Option<String>, cwd: Option<String>, agent: Option<String>, args: Option<String>, resume_id: Option<[u8; 16]>, ssh: Option<crate::ssh::Ssh> },
+    Create { profile_id: String, cols: u16, rows: u16, label: Option<String>, cwd: Option<String>, agent: Option<String>, args: Option<String>, resume_id: Option<[u8; 16]>, ssh: Option<crate::ssh::Ssh>,
+        /// 071: terminal de administrador; `code` é o TOTP (dispensável com autorização válida).
+        admin: bool, code: Option<String> },
     /// `info`: desktop pede pasta e git em cada sessão (celular não pede; seu parser é estrito).
     List { info: bool },
     Attach { session_id: [u8; 16], from_offset: Option<u64>, size: Option<(u16, u16)> },
@@ -90,6 +92,9 @@ pub enum Req {
     /// Ordem, grupos e nomes manuais da lista de sessões (#9–#11): objeto JSON opaco salvo em `layout.json`.
     LayoutGet,
     LayoutSet(Value),
+    /// 071 (só conexão local): código TOTP libera o terminal de administrador por `PRAZO_ADMIN`.
+    AdminUnlock(String),
+    AdminStatus,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Control {
@@ -120,7 +125,7 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
     }
     let req = match ty {
         "session_create" => {
-            fields(&["profile_id", "cols", "rows"], &["label", "cwd", "agent", "args", "resume_id", "ssh"])?;
+            fields(&["profile_id", "cols", "rows"], &["label", "cwd", "agent", "args", "resume_id", "ssh", "admin", "code"])?;
             let agent = o.get("agent").map(|_| s("agent").map(str::to_owned)).transpose()?;
             if agent.as_deref().is_some_and(|a| !valid_agent_id(a)) { return Err(InvalidMessage); }
             let args = o.get("args").map(|_| s("args").map(str::to_owned)).transpose()?;
@@ -132,10 +137,15 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
             if resume_id.is_some() && agent.is_none() { return Err(InvalidMessage); }
             let ssh = o.get("ssh").map(|v| serde_json::from_value::<crate::ssh::Ssh>(v.clone()).ok().filter(|x| x.check().is_ok()).ok_or(InvalidMessage)).transpose()?;
             if ssh.is_some() && agent.is_some() { return Err(InvalidMessage); }
-            Req::Create { profile_id: s("profile_id")?.to_owned(), cols: n("cols")?, rows: n("rows")?, label, cwd, agent, args, resume_id, ssh }
+            let admin = match o.get("admin") { None => false, Some(v) => v.as_bool().ok_or(InvalidMessage)? };
+            let code = o.get("code").map(|_| s("code").map(str::to_owned)).transpose()?;
+            if admin && (agent.is_some() || ssh.is_some()) || code.is_some() && !admin { return Err(InvalidMessage); }
+            Req::Create { profile_id: s("profile_id")?.to_owned(), cols: n("cols")?, rows: n("rows")?, label, cwd, agent, args, resume_id, ssh, admin, code }
         }
         "session_list" => { fields(&[], &["info"])?; Req::List { info: match o.get("info") { None => false, Some(v) => v.as_bool().ok_or(InvalidMessage)? } } }
         "sys_stats" => { fields(&[], &[])?; Req::Stats }
+        "admin_unlock" => { fields(&["code"], &[])?; Req::AdminUnlock(s("code")?.to_owned()) }
+        "admin_status" => { fields(&[], &[])?; Req::AdminStatus }
         "layout_get" => { fields(&[], &[])?; Req::LayoutGet }
         "layout_set" => { fields(&["layout"], &[])?; Req::LayoutSet(Some(o["layout"].clone()).filter(Value::is_object).ok_or(InvalidMessage)?) }
         "dir_list" => {
@@ -171,7 +181,7 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
 /// Pedido de `type` que este host não conhece, com envelope válido (`v` 1, `connection_id`, `request_id`):
 /// devolve o `request_id` para responder `NOT_FOUND` sem derrubar a conexão (cliente mais novo que o host).
 pub fn unknown_request(text: &str, connection_id: &str) -> Option<String> {
-    const CORE: [&str; 12] = ["error", "session_create", "session_list", "sys_stats", "layout_get", "layout_set", "dir_list", "session_attach", "session_detach", "session_close", "client_focus", "session_rename"];
+    const CORE: [&str; 14] = ["error", "admin_unlock", "admin_status", "session_create", "session_list", "sys_stats", "layout_get", "layout_set", "dir_list", "session_attach", "session_detach", "session_close", "client_focus", "session_rename"];
     if text.len() > MAX_MSG { return None; }
     let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else { return None };
     if o.get("v").and_then(Value::as_u64) != Some(1) || o.get("connection_id").and_then(Value::as_str) != Some(connection_id) { return None; }

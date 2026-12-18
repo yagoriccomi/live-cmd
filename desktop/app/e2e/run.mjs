@@ -19,12 +19,13 @@ const edge = process.env.MSEDGEDRIVER || "S:\\tools\\msedgedriver\\msedgedriver.
 const data = mkdtempSync(join(tmpdir(), "live-cmd-e2e-"));
 // WebView2 próprio: com a pasta padrão (dev.livecmd.app\EBWebView) o E2E dividia o processo de navegador com o app
 // aberto do usuário e a sessão caía no meio ("browser has closed the connection").
-const env = { ...process.env, LIVE_CMD_TERMD: termd, LIVE_CMD_INSTANCE: "e2e", LIVE_CMD_DATA_DIR: data, WEBVIEW2_USER_DATA_FOLDER: join(data, "webview") };
+const env = { ...process.env, LIVE_CMD_TERMD: termd, LIVE_CMD_INSTANCE: process.env.E2E_INSTANCE || "e2e", LIVE_CMD_DATA_DIR: data, WEBVIEW2_USER_DATA_FOLDER: join(data, "webview") };
 // E2E_SIGNALING=ws://127.0.0.1:8787 usa a sinalização local (`npm run dev` em signaling/); sem ela, o servidor padrão.
 if (process.env.E2E_SIGNALING) writeFileSync(join(data, "app.json"), JSON.stringify({ server: process.env.E2E_SIGNALING }));
 for (const f of [app, termd, edge]) if (!existsSync(f)) { console.error("falta: " + f); process.exit(2); }
 
-const PORT = 4444, base = `http://127.0.0.1:${PORT}`;
+// E2E_INSTANCE/E2E_PORT: duas rodadas ao mesmo tempo (outra worktree) sem dividir pipe nem porta.
+const PORT = Number(process.env.E2E_PORT) || 4444, base = `http://127.0.0.1:${PORT}`;
 const driver = spawn("tauri-driver", ["--port", String(PORT), "--native-driver", edge], { env, stdio: ["ignore", openSync(join(env.LIVE_CMD_DATA_DIR, "driver.log"), "a"), openSync(join(env.LIVE_CMD_DATA_DIR, "driver.log"), "a")] });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,7 +116,7 @@ try {
       catch (e) {
         const lost = /invalid session id/.test(e.message);
         if (lost) { await fetch(`${base}/session/${id}`, { method: "DELETE" }).catch(() => {}); id = await open(); await h.ready(); }
-        if (lost && n < 2) continue;
+        if (lost && n < 2) { console.log(`perdeu a sessão em ${f}: ${e.message.slice(0, 300)}`); continue; }
         fails++; console.log(`FALHA ${f}: ${e.message}`); break;
       }
     }

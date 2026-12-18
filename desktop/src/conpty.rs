@@ -60,7 +60,14 @@ fn normal_token() -> Option<OwnedHandle> {
 
 impl ConPty {
     /// `on` roda na thread de leitura: toda a saída, na ordem, e por fim `Exit` (após o EOF).
-    pub fn spawn(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, mut on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
+    pub fn spawn(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
+        Self::spawn_as(cmd, cwd, cols, rows, false, on)
+    }
+    /// Ticket 071: só o ajudante elevado (`--admin-pty`) usa. Mantém a elevação do processo atual no filho.
+    pub fn spawn_elevado(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
+        Self::spawn_as(cmd, cwd, cols, rows, true, on)
+    }
+    fn spawn_as(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, elevado: bool, mut on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
         unsafe {
             // Se o host herdou "Ctrl+C ignorado" (ex.: criado com CREATE_NEW_PROCESS_GROUP), o filho herdaria e o 0x03 não interromperia nada.
             let _ = SetConsoleCtrlHandler(None, false);
@@ -88,7 +95,7 @@ impl ConPty {
                 .and_then(|_| {
                     let (cmd, dir) = (Some(PWSTR(cmd.as_mut_ptr())), dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())));
                     // Ticket 071: app elevado não passa a elevação ao terminal comum (token de usuário comum, Safer).
-                    match normal_token() {
+                    match if elevado { None } else { normal_token() } {
                         Some(t) => CreateProcessAsUserW(Some(raw(&t)), PCWSTR::null(), cmd, None, None, false, FLAGS, None, dir, &si.StartupInfo, &mut pi),
                         None => CreateProcessW(PCWSTR::null(), cmd, None, None, false, FLAGS, None, dir, &si.StartupInfo, &mut pi),
                     }
@@ -190,10 +197,14 @@ mod tests {
     fn comum_de_app_elevado_nao_e_admin() {
         let _heavy = crate::tests::HEAVY.blocking_lock();
         assert!(super::elevated(), "rode este teste num terminal elevado");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _p = ConPty::spawn("cmd /c net session >/dev/null 2>&1 & exit", None, 80, 25, move |e| if let Ev::Exit(c) = e { let _ = tx.send(c); }).unwrap();
-        let code = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-        assert_ne!(code, 0, "net session passou: terminal comum herdou a elevação");
+        let net = |elevado: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let on = move |e| if let Ev::Exit(c) = e { let _ = tx.send(c); };
+            let _p = if elevado { ConPty::spawn_elevado("net session", None, 80, 25, on) } else { ConPty::spawn("net session", None, 80, 25, on) }.unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
+        };
+        assert_ne!(net(false), 0, "net session passou: terminal comum herdou a elevação");
+        assert_eq!(net(true), 0, "terminal de administrador sem elevação");
     }
     use std::time::{Duration, Instant};
 

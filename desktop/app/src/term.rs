@@ -280,6 +280,10 @@ fn on_event(app: &AppHandle, conn: &str, e: ClientEvent) {
                 let _ = app.emit_to(WIN, "term-waiting", json!({ "session_id": id, "waiting": waiting }));
             }
         }
+        // 071: entrada descartada porque a autorização de administrador venceu.
+        ClientEvent::Control(c) if conn == LOCAL && c["type"] == "admin_locked" => {
+            let _ = app.emit_to(WIN, "term-admin-locked", json!({ "key": key(conn, c["session_id"].as_str().unwrap_or_default()) }));
+        }
         ClientEvent::Control(_) => {}
         ClientEvent::Exited { session_id, code } => { let _ = app.emit_to(WIN, "term-exited", json!({ "key": key(conn, &session_id), "code": code })); }
         ClientEvent::Connecting { attempt } => set_state(app, conn, json!({ "state": "connecting", "attempt": attempt })),
@@ -414,12 +418,15 @@ pub fn term_list(app: AppHandle, conn: String) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
-pub fn term_create(app: AppHandle, conn: String, profile_id: String, label: String, cols: u16, rows: u16, cwd: Option<String>, agent: Option<String>, args: Option<String>, resume_id: Option<String>) -> Result<String, String> {
+pub fn term_create(app: AppHandle, conn: String, profile_id: String, label: String, cols: u16, rows: u16, cwd: Option<String>, agent: Option<String>, args: Option<String>, resume_id: Option<String>, admin: Option<bool>, code: Option<String>) -> Result<String, String> {
+    if admin == Some(true) { crate::admin::so_local(&conn)?; }
     let label: String = label.chars().take(64).collect();
     let mut req = json!({ "type": "session_create", "profile_id": profile_id, "label": label, "cols": cols, "rows": rows });
     if let Some(d) = &cwd { req["cwd"] = d.clone().into(); }
     if let Some(a) = &agent { req["agent"] = a.clone().into(); req["args"] = args.clone().unwrap_or_default().into(); }
     if let Some(r) = resume_id { req["resume_id"] = r.into(); }
+    if admin == Some(true) { req["admin"] = true.into(); }
+    if let Some(c) = code { req["code"] = c.into(); }
     let v = client(&app, &conn)?.request(req)?;
     let sid = v["session_id"].as_str().unwrap_or_default().to_owned();
     // Tela Agentes: lembra a sessão para retomar depois do close. Falha ao gravar não desfaz a sessão criada.
