@@ -38,6 +38,13 @@ type Done<T> = smpsc::Sender<std::result::Result<T, String>>;
 /// Trabalho no `file-channel` (C4): pedido de controle, envio ou recebimento, cada um na sua tarefa.
 enum FileJob { Ctl(Value, Done<Value>), Up(Upload), Down(Download) }
 /// Envio (C4 §4) lido do disco chunk a chunk; `resume` = `file_resume` do mesmo `fid` em vez do init.
+/// Texto para o usuário quando o host não tem a cap `migration`.
+pub const NO_MIGRATION: &str = "host sem suporte a migração";
+/// Host antigo (sem a cap) recusaria `migration_*` com `INVALID_MESSAGE`; o cliente nem envia.
+pub fn migration_supported(caps: &[String]) -> std::result::Result<(), String> {
+    if caps.iter().any(|c| c == "migration") { Ok(()) } else { Err(NO_MIGRATION.into()) }
+}
+
 struct Upload { fid: [u8; 16], init: Value, path: std::path::PathBuf, resume: bool, zstd: bool, prog: Prog, on_extract: Option<Arc<dyn Fn() + Send + Sync>>, done: Done<Option<String>> }
 /// Recebimento (C4 §5) para `dst`, continuando dos chunks inteiros que `dst` já tem.
 struct Download { path: String, dst: std::path::PathBuf, zstd: bool, prog: Prog, done: Done<()> }
@@ -258,6 +265,11 @@ impl Client {
         let (done, wait) = smpsc::channel();
         self.file_job(FileJob::Ctl(body, done))?;
         wait.recv().map_err(|_| "NOT_CONNECTED")?
+    }
+    /// Controle de migração (057). Host sem a cap `migration`: não envia e devolve [`NO_MIGRATION`].
+    pub fn migration_request(&self, caps: &[String], body: Value) -> std::result::Result<Value, String> {
+        migration_supported(caps)?;
+        self.file_request(body)
     }
     fn file_job(&self, j: FileJob) -> std::result::Result<(), String> {
         let Wire::Remote(tx) = &self.wire else { return Err("INVALID_MESSAGE".into()) };
@@ -752,6 +764,12 @@ mod tests {
     use std::sync::mpsc::Receiver;
     const ROOM: &str = "20212223-2425-4627-a829-2a2b2c2d2e2f";
 
+    #[test]
+    fn migracao_exige_cap() {
+        assert_eq!(migration_supported(&[]), Err(NO_MIGRATION.to_string()));
+        assert_eq!(migration_supported(&["zstd".into()]), Err("host sem suporte a migração".to_string()));
+        assert!(migration_supported(&crate::extras::CAPS.map(String::from)).is_ok());
+    }
     fn events() -> (impl Fn(ClientEvent) + Send + Sync + 'static, Receiver<ClientEvent>) {
         let (tx, rx) = smpsc::channel();
         let tx = Mutex::new(tx);

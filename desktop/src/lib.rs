@@ -8,8 +8,6 @@ pub mod migr_chat;
 pub mod ipc;
 mod files;
 pub mod migr;
-// Sem isolamento de escrita C4, não habilitar staging nem aplicação no host.
-#[cfg(test)]
 mod migr_apply;
 mod proto;
 mod screen;
@@ -17,7 +15,7 @@ mod session;
 pub mod stats;
 pub mod ssh;
 pub mod totp;
-pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link};
+pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link, migration_supported, NO_MIGRATION};
 pub use screen::cursor_line;
 pub use proto::{AGENTS, valid_args};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, LazyLock, Mutex, MutexGuard, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
