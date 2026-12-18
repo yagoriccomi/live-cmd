@@ -13,9 +13,9 @@ export const totp = (secret, t = Date.now() / 1000) => {
 const P = (h, body, ...a) => h.js(`return new Promise((done) => { (async () => { ${body} })().then((v) => done(JSON.stringify(v ?? null)), (e) => done("ERR " + e)); });`, ...a);
 const screen = (h, sid) => P(h, `return invoke("term_lines", { conn: "local", sessionId: arguments[0], hi: 60, lo: 0 })`, sid).then(JSON.parse);
 const run = async (h, sid) => {
-  await h.js(`invoke("term_input", { conn: "local", sessionId: arguments[0], data: "net session; echo FIM$LASTEXITCODE\r" })`, sid);
+  await h.js(`invoke("term_input", { conn: "local", sessionId: arguments[0], data: arguments[1] })`, sid, "net session; echo FIM$LASTEXITCODE\r");
   for (let i = 0; i < 60; i++) { const s = await screen(h, sid); const m = /FIM(\d+)/.exec(s); if (m) return Number(m[1]); await new Promise((r) => setTimeout(r, 500)); }
-  throw new Error("net session sem resposta");
+  throw new Error("net session sem resposta: " + JSON.stringify(await screen(h, sid)).slice(-600));
 };
 
 export default async (h) => {
@@ -46,5 +46,7 @@ export default async (h) => {
 
   const p = await h.js(`return conns.local.profiles[0]`);
   const comum = JSON.parse(await P(h, `return invoke("term_create", { conn: "local", profileId: arguments[0].profile_id, label: "comum", cols: 100, rows: 30 })`, p));
+  await P(h, `await refresh(LOCAL); await openSession(LOCAL, conns[LOCAL].sessions.find((s) => s.session_id === arguments[0]))`, comum);
   h.eq((await run(h, comum)) !== 0, true, "net session falha no comum");
+  h.eq(await h.js(`return !document.querySelector('#tabs [data-key="local/' + arguments[0] + '"] .admin-mark')`, comum), true, "comum sem marcador");
 };
