@@ -864,6 +864,17 @@ mod tests {
         std::fs::write(&ep.token_file, &good).unwrap();
         assert_eq!(ipc::probe(&ep).unwrap().ipc_version, ipc::IPC_VERSION);
 
+        // 070 fatia 1: agente recusado com a chave desligada; ligada, entra; o app segue igual nos dois casos.
+        crate::agente::init(dir.clone());
+        let _ = std::fs::remove_file(dir.join("agent.json"));
+        assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()));
+        assert!(ipc::probe(&ep).is_ok());
+        assert_eq!(sc.rpc("agent_key", json!({"on":true})).unwrap()["on"], true);
+        assert!(ipc::probe_agent(&ep, "teste").is_ok());
+        assert_eq!(sc.rpc("agent_key", json!({"on":false})).unwrap()["on"], false);
+        assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()));
+        assert!(ipc::probe(&ep).is_ok());
+
         c.request(json!({"type":"session_close","session_id":sid})).unwrap();
         sc.shutdown().unwrap();
         t.join().unwrap();

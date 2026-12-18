@@ -1,5 +1,6 @@
 //! Host live-cmd como biblioteca: o binário (`main.rs`) e o app de bandeja (D5b) usam [`Service`].
 mod auth;
+pub mod agente;
 mod client;
 mod conpty;
 pub mod appdata;

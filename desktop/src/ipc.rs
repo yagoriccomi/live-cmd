@@ -163,6 +163,8 @@ pub enum Fail {
     /// Token recusado ou servidor de outro usuário.
     Denied,
     Io,
+    /// Conexão de agente recusada (`CONTROL_OFF`: chave "aceitar agente" desligada ou vencida).
+    Agent(String),
 }
 pub(crate) struct Conn { pub pipe: tokio::net::windows::named_pipe::NamedPipeClient, pub hello: Hello }
 
@@ -179,7 +181,9 @@ pub(crate) fn block<T: Send + 'static>(f: impl Future<Output = T> + Send + 'stat
 }
 
 /// Abre o pipe, confere o dono do servidor e faz o handshake. `allow_old`: aceita versão diferente (para `shutdown`).
-pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Result<Conn, Fail> {
+pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Result<Conn, Fail> { connect_as(ep, allow_old, None).await }
+/// `agent`: nome do agente externo (conector MCP); o daemon recusa com a chave "aceitar agente" desligada.
+pub(crate) async fn connect_as(ep: &Endpoint, allow_old: bool, agent: Option<&str>) -> std::result::Result<Conn, Fail> {
     use std::os::windows::io::AsRawHandle;
     let mut tries = 0;
     let mut pipe = loop {
@@ -195,8 +199,11 @@ pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Resu
     unsafe { windows::Win32::System::Pipes::GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }.map_err(|_| Fail::Io)?;
     if pid_sid(pid).ok() != user_sid().ok() { return Err(Fail::Denied); }
     let token = std::fs::read_to_string(&ep.token_file).map_err(|_| Fail::Absent)?;
-    pipe.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"token":token.trim()}))).await.map_err(|_| Fail::Io)?;
+    let mut h = json!({"t":"hello","ipc_version":IPC_VERSION,"token":token.trim()});
+    if let Some(a) = agent { h["agent"] = a.into(); }
+    pipe.write_all(&pack_json(&h)).await.map_err(|_| Fail::Io)?;
     let v = match tokio::time::timeout(HELLO, read_msg(&mut pipe)).await {
+        Ok(Ok(Msg::Json(v))) if v["t"] == "hello" && v["err"].is_string() => return Err(Fail::Agent(v["err"].as_str().unwrap().into())),
         Ok(Ok(Msg::Json(v))) if v["t"] == "hello" => v,
         Ok(Err(_)) => return Err(Fail::Denied),
         _ => return Err(Fail::Io),
@@ -210,6 +217,12 @@ pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Resu
 pub fn probe(ep: &Endpoint) -> std::result::Result<Hello, Fail> {
     let ep = ep.clone();
     block(async move { connect(&ep, false).await.map(|c| c.hello) })
+}
+
+/// Como [`probe`], marcando a conexão como agente externo.
+pub fn probe_agent(ep: &Endpoint, agent: &str) -> std::result::Result<Hello, Fail> {
+    let (ep, agent) = (ep.clone(), agent.to_owned());
+    block(async move { connect_as(&ep, false, Some(&agent)).await.map(|c| c.hello) })
 }
 
 /// Uma chamada de controle numa conexão curta. `allow_old` só para `shutdown`.
@@ -375,6 +388,11 @@ async fn serve_conn(pipe: NamedPipeServer, d: Arc<dyn Daemon>, token: Arc<String
     let hello = match tokio::time::timeout(HELLO, read_msg(&mut r)).await { Ok(Ok(Msg::Json(v))) if v["t"] == "hello" => v, _ => return };
     if !same(hello["token"].as_str().unwrap_or(""), &token) { return; }
     let current = hello["ipc_version"].as_u64() == Some(IPC_VERSION);
+    // Agente externo só entra com a chave ligada e no prazo (§4.5); app e celular não passam por aqui.
+    if hello["agent"].is_string() && !agente::Chave::carregar(&agente::dir()).aceita(agente::now_ms()) {
+        let _ = w.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"err":"CONTROL_OFF"}))).await;
+        return;
+    }
     if w.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"pid":std::process::id(),"build":BUILD,"app":app_tag()}))).await.is_err() { return; }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -429,6 +447,16 @@ async fn serve_conn(pipe: NamedPipeServer, d: Arc<dyn Daemon>, token: Arc<String
                     continue;
                 }
                 if !current { let _ = tx.send(pack_json(&json!({"t":"rpc","id":id,"err":"VERSION_UNSUPPORTED"}))); continue; }
+                // Chave "aceitar agente": só o app liga ou desliga (conexão de agente não mexe nela).
+                if op == "agent_key" && !hello["agent"].is_string() {
+                    let r = match v["args"]["on"].as_bool() {
+                        Some(on) => agente::Chave::gravar(&agente::dir(), on, agente::now_ms()),
+                        None => Ok(agente::Chave::carregar(&agente::dir())),
+                    };
+                    let m = match r { Ok(c) => json!({"t":"rpc","id":id,"ok":c}), Err(e) => json!({"t":"rpc","id":id,"err":e}) };
+                    let _ = tx.send(pack_json(&m));
+                    continue;
+                }
                 let (d, tx) = (d.clone(), tx.clone());
                 tokio::task::spawn_blocking(move || {
                     let m = match d.rpc(&op, &v["args"]) { Ok(ok) => json!({"t":"rpc","id":id,"ok":ok}), Err(e) => json!({"t":"rpc","id":id,"err":e}) };

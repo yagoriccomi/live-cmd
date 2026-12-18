@@ -128,6 +128,12 @@ fn copy_link(app: State<App>, window: tauri::WebviewWindow) -> Result<(), String
     clip::copy_secret(window.hwnd().map_err(|_| "CLIPBOARD")?, &link)
 }
 
+/// Chave "aceitar agente" (070, spec 4.5): `on` liga por 12 h (renova) ou desliga; `None` só lê.
+#[tauri::command]
+fn agent_key(app: State<App>, on: Option<bool>) -> Result<Value, String> {
+    app.svc.rpc("agent_key", match on { Some(b) => json!({"on": b}), None => json!({}) })
+}
+
 #[tauri::command]
 fn devices(app: State<App>) -> Vec<Value> {
     let mut list = app.svc.devices();
@@ -501,7 +507,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![tray_action, status, qr, pair, cancel_pair, copy_link, devices, revoke, get_settings, set_autostart, set_server, open_data_dir, get_profiles, save_profiles, get_agent_profiles, save_agent_profiles, set_scrollback, get_turn, set_turn, check_update, install_update,
+        .invoke_handler(tauri::generate_handler![tray_action, status, qr, pair, cancel_pair, copy_link, devices, revoke, agent_key, get_settings, set_autostart, set_server, open_data_dir, get_profiles, save_profiles, get_agent_profiles, save_agent_profiles, set_scrollback, get_turn, set_turn, check_update, install_update,
             term::term_list, term::term_waiting, term::term_create, term::term_attach, term::term_detach, term::term_close, term::term_input, term::term_paste,
             term::term_resize, term::term_scroll, term::clip_copy, term::term_connections, term::remote_add, term::remote_connect, term::remote_manual, term::remote_manual_pair, term::remote_manual_answer, term::manual_host_answer,
             term::remote_disconnect, term::remote_remove,

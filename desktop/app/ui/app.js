@@ -242,6 +242,7 @@ function validServer(v) {
 async function loadSettings() {
   const s = await invoke("get_settings");
   invoke("get_turn").then(turnShow, () => {});
+  invoke("agent_key", {}).then(agentKeyShow, () => agentKeyShow(null));
   $("autostart").checked = s.autostart;
   $("cfg-auto").textContent = s.autostart ? "Sim" : "Não";
   $("srv").value = s.server;
@@ -346,6 +347,19 @@ $("autostart").onchange = async (e) => {
   try { await invoke("set_autostart", { on: e.target.checked }); $("cfg-auto").textContent = e.target.checked ? "Sim" : "Não"; }
   catch { e.target.checked = !e.target.checked; $("autostart-err").hidden = false; }
 };
+
+// Chave "aceitar agente" (070): ligada vale 12 h; renovar é ligar de novo.
+function agentKeyShow(k) {
+  const on = !!k && k.on && k.until_ms > Date.now();
+  $("agent-key").checked = on;
+  $("agent-key-renew").hidden = !on;
+  $("agent-key-d").textContent = on ? `Ligado até ${new Date(k.until_ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : "Deixa um agente de IA (conector MCP) controlar os terminais deste PC por 12 h.";
+}
+async function agentKeySet(on) {
+  try { agentKeyShow(await invoke("agent_key", { on })); } catch { invoke("agent_key", {}).then(agentKeyShow, () => agentKeyShow(null)); }
+}
+$("agent-key").onchange = (e) => agentKeySet(e.target.checked);
+$("agent-key-renew").onclick = () => agentKeySet(true);
 
 function srvCheck() {
   const ok = validServer($("srv").value.trim());

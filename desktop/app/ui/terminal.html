@@ -298,6 +298,8 @@
               <p class="field-error" role="alert" id="ap-err" hidden>Não foi possível salvar a aparência.</p>
               <label class="check toggle"><input type="checkbox" role="switch" id="autostart"> <span>Iniciar com o Windows<br><span class="muted">Abre o live-cmd na bandeja quando você entra no Windows.</span></span></label>
               <div class="alert alert-danger" role="alert" id="autostart-err" hidden><p>Não foi possível ativar o início com o Windows.</p></div>
+              <label class="check toggle"><input type="checkbox" role="switch" id="agent-key"> <span>Aceitar agente<br><span class="muted" id="agent-key-d">Deixa um agente de IA (conector MCP) controlar os terminais deste PC por 12 h.</span></span></label>
+              <button type="button" id="agent-key-renew" hidden>Renovar 12 h</button>
               <div class="look-grid">
                 <label for="ap-font">Fonte do terminal</label>
                 <select id="ap-font"><option>Fira Code</option><option>Cascadia Mono</option><option>Consolas</option><option>Courier New</option></select>
