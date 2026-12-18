@@ -9,7 +9,7 @@
 A primeira versão usa só o código do app autenticador (TOTP) como segundo fator. Este ticket acrescenta o app Android do Live CMD como segunda forma de aprovar, com o mesmo poder: tudo o que o código do autenticador libera (terminal de administrador no próprio PC, acesso a outro PC), o app Android também libera.
 
 - O usuário escolhe na hora: digitar o código do autenticador ou aprovar no app Android.
-- As mesmas regras de validade valem para os dois: 2 h para outro PC, 12 h para terminal de administrador no próprio PC, e renovação forçada ao reiniciar ou atualizar o app.
+- As mesmas regras de validade valem para os dois: 2 h para outro PC, 4 h para terminal de administrador no próprio PC, e renovação forçada ao reiniciar ou atualizar o app.
 - Aprovar no Android não pode ser mais fraco que o código: a aprovação é assinada por uma chave que fica só no celular, e outro PC não consegue forjá-la.
 
 ## Critérios de aceite

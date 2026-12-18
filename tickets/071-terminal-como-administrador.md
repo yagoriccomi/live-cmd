@@ -11,11 +11,11 @@ O app não tem código para elevar terminal (não há `runas`, manifesto `requir
 - Terminal comum nunca roda como administrador, mesmo que o app ou o daemon tenham sido abertos elevados.
 - O usuário pode abrir, por terminal, um terminal de administrador. É uma escolha explícita e fica marcada de forma visível no card e na aba.
 - Abrir ou usar terminal de administrador exige a autorização do segundo fator (código do app autenticador, digitado no PC onde o usuário está):
-  - no próprio PC, válida por 12 h;
+  - no próprio PC, válida por 4 h;
   - em outro PC, válida por 2 h (em outro PC qualquer comando já exige essa autorização, pelo 069).
 - Vencida a autorização, o terminal de administrador para de aceitar entrada até novo código.
-- Reiniciar o app do Live CMD (o que inclui reiniciar o PC) também invalida a autorização; reiniciar só um terminal não invalida: o código é pedido de novo, mesmo antes das 12 h (ou das 2 h, em outro PC). A autorização não fica gravada em disco de forma que sobreviva ao reinício.
-- Atualização do app força a renovação de todas as autorizações, em todos os PCs: as de 12 h e as de 2 h caem, os agentes conectados são desconectados e o código é pedido de novo. Assim um intruso que tenha uma autorização valendo perde o acesso.
+- Reiniciar o app do Live CMD (o que inclui reiniciar o PC) também invalida a autorização; reiniciar só um terminal não invalida: o código é pedido de novo, mesmo antes das 4 h (ou das 2 h, em outro PC). A autorização não fica gravada em disco de forma que sobreviva ao reinício.
+- Atualização do app força a renovação de todas as autorizações, em todos os PCs: as de 4 h e as de 2 h caem, os agentes conectados são desconectados e o código é pedido de novo. Assim um intruso que tenha uma autorização valendo perde o acesso.
 - Vale para o usuário no app e para um agente pelo conector MCP do 070.
 
 ## Critérios de aceite

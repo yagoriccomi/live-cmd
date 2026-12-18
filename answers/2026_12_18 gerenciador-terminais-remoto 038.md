@@ -20,6 +20,7 @@
 | 15 | Importante | Aprovar também pelo celular | Depois da primeira versão, o app Android do Live CMD vira segunda forma de aprovar, com o mesmo poder do código do autenticador; o usuário escolhe na hora | Ticket 072 |
 | 16 | Importante | Prazo da autorização entre PCs | Passa de 4 h para 2 h | Já aplicado no 069, 071 e 072; o ticket 074 foi absorvido |
 | 17 | Importante | Até onde vai o agente | Usa o app inteiro: configurações, pareamento de celulares e PCs, servidores SSH, conexões; conceder acesso novo exige o segundo fator na hora | Ticket 073 |
+| 18 | Importante | Prazo da autorização de terminal de administrador no próprio PC | Passa de 12 h para 4 h, por segurança | Já aplicado no 069, 071 e 072 |
 | 13 | Importante | O que acontece numa atualização do app | Toda atualização força a renovação de todas as autorizações, em todos os PCs, e desconecta os agentes | Um intruso com autorização valendo perde o acesso a cada atualização |
 
 **Confirmações** (decisões antigas que continuam valendo): nenhuma.
