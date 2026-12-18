@@ -163,6 +163,8 @@ pub enum Fail {
     /// Token recusado ou servidor de outro usuário.
     Denied,
     Io,
+    /// Conexão de agente recusada (`CONTROL_OFF`: chave "aceitar agente" desligada ou vencida).
+    Agent(String),
 }
 pub(crate) struct Conn { pub pipe: tokio::net::windows::named_pipe::NamedPipeClient, pub hello: Hello }
 
@@ -179,7 +181,9 @@ pub(crate) fn block<T: Send + 'static>(f: impl Future<Output = T> + Send + 'stat
 }
 
 /// Abre o pipe, confere o dono do servidor e faz o handshake. `allow_old`: aceita versão diferente (para `shutdown`).
-pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Result<Conn, Fail> {
+pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Result<Conn, Fail> { connect_as(ep, allow_old, None).await }
+/// `agent`: nome do agente externo (conector MCP); o daemon recusa com a chave "aceitar agente" desligada.
+pub(crate) async fn connect_as(ep: &Endpoint, allow_old: bool, agent: Option<&str>) -> std::result::Result<Conn, Fail> {
     use std::os::windows::io::AsRawHandle;
     let mut tries = 0;
     let mut pipe = loop {
@@ -195,8 +199,11 @@ pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Resu
     unsafe { windows::Win32::System::Pipes::GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }.map_err(|_| Fail::Io)?;
     if pid_sid(pid).ok() != user_sid().ok() { return Err(Fail::Denied); }
     let token = std::fs::read_to_string(&ep.token_file).map_err(|_| Fail::Absent)?;
-    pipe.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"token":token.trim()}))).await.map_err(|_| Fail::Io)?;
+    let mut h = json!({"t":"hello","ipc_version":IPC_VERSION,"token":token.trim()});
+    if let Some(a) = agent { h["agent"] = a.into(); }
+    pipe.write_all(&pack_json(&h)).await.map_err(|_| Fail::Io)?;
     let v = match tokio::time::timeout(HELLO, read_msg(&mut pipe)).await {
+        Ok(Ok(Msg::Json(v))) if v["t"] == "hello" && v["err"].is_string() => return Err(Fail::Agent(v["err"].as_str().unwrap().into())),
         Ok(Ok(Msg::Json(v))) if v["t"] == "hello" => v,
         Ok(Err(_)) => return Err(Fail::Denied),
         _ => return Err(Fail::Io),
@@ -210,6 +217,40 @@ pub(crate) async fn connect(ep: &Endpoint, allow_old: bool) -> std::result::Resu
 pub fn probe(ep: &Endpoint) -> std::result::Result<Hello, Fail> {
     let ep = ep.clone();
     block(async move { connect(&ep, false).await.map(|c| c.hello) })
+}
+
+/// Como [`probe`], marcando a conexão como agente externo.
+pub fn probe_agent(ep: &Endpoint, agent: &str) -> std::result::Result<Hello, Fail> {
+    let (ep, agent) = (ep.clone(), agent.to_owned());
+    block(async move { connect_as(&ep, false, Some(&agent)).await.map(|c| c.hello) })
+}
+
+/// Conexão do conector MCP ao daemon (070). Uma chamada por vez; `on_close` roda quando o daemon derruba o pipe.
+pub struct AgentConn { tx: mpsc::UnboundedSender<Vec<u8>>, rx: smpsc::Receiver<Value>, id: u64 }
+impl AgentConn {
+    pub fn connect(ep: &Endpoint, nome: &str, on_close: impl FnOnce() + Send + 'static) -> std::result::Result<AgentConn, Fail> {
+        let (ep, nome) = (ep.clone(), nome.to_owned());
+        let c = block(async move { connect_as(&ep, false, Some(&nome)).await })?;
+        let (mut r, mut w) = tokio::io::split(c.pipe);
+        let (tx, mut wrx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (rtx, rx) = smpsc::channel();
+        rt().spawn(async move { while let Some(b) = wrx.recv().await { if w.write_all(&b).await.is_err() { break; } } });
+        rt().spawn(async move {
+            while let Ok(m) = read_msg(&mut r).await { if let Msg::Json(v) = m && v["t"] == "tool" { let _ = rtx.send(v); } }
+            drop(rtx);
+            on_close();
+        });
+        Ok(AgentConn { tx, rx, id: 0 })
+    }
+    /// Sem prazo aqui: `fechar` espera a resposta do usuário no app (o daemon recusa sozinho em 2 min).
+    pub fn call(&mut self, name: &str, args: &Value) -> std::result::Result<Value, String> {
+        self.id += 1;
+        self.tx.send(pack_json(&json!({"t":"tool","id":self.id,"name":name,"args":args}))).map_err(|_| "NOT_CONNECTED")?;
+        loop {
+            let v = self.rx.recv().map_err(|_| "NOT_CONNECTED")?;
+            if v["id"] == self.id { return match v["err"].as_str() { Some(e) => Err(e.into()), None => Ok(v["ok"].clone()) }; }
+        }
+    }
 }
 
 /// Uma chamada de controle numa conexão curta. `allow_old` só para `shutdown`.
@@ -375,7 +416,13 @@ async fn serve_conn(pipe: NamedPipeServer, d: Arc<dyn Daemon>, token: Arc<String
     let hello = match tokio::time::timeout(HELLO, read_msg(&mut r)).await { Ok(Ok(Msg::Json(v))) if v["t"] == "hello" => v, _ => return };
     if !same(hello["token"].as_str().unwrap_or(""), &token) { return; }
     let current = hello["ipc_version"].as_u64() == Some(IPC_VERSION);
+    // Agente externo só entra com a chave ligada e no prazo (§4.5); app e celular não passam por aqui.
+    if hello["agent"].is_string() && !agente::Chave::carregar(&agente::dir()).aceita(agente::now_ms()) {
+        let _ = w.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"err":"CONTROL_OFF"}))).await;
+        return;
+    }
     if w.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"pid":std::process::id(),"build":BUILD,"app":app_tag()}))).await.is_err() { return; }
+    if let Some(nome) = hello["agent"].as_str() { return agente::serve(r, w, d, nome.chars().take(40).collect(), events).await; }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let mut app = events.0.subscribe();
@@ -429,6 +476,12 @@ async fn serve_conn(pipe: NamedPipeServer, d: Arc<dyn Daemon>, token: Arc<String
                     continue;
                 }
                 if !current { let _ = tx.send(pack_json(&json!({"t":"rpc","id":id,"err":"VERSION_UNSUPPORTED"}))); continue; }
+                // RPCs do controle externo (chave, confirmação, corte, registro): só o app, nunca a conexão do agente.
+                if op.starts_with("agent_") {
+                    let m = match agente::rpc(&op, &v["args"]) { Ok(ok) => json!({"t":"rpc","id":id,"ok":ok}), Err(e) => json!({"t":"rpc","id":id,"err":e}) };
+                    let _ = tx.send(pack_json(&m));
+                    continue;
+                }
                 let (d, tx) = (d.clone(), tx.clone());
                 tokio::task::spawn_blocking(move || {
                     let m = match d.rpc(&op, &v["args"]) { Ok(ok) => json!({"t":"rpc","id":id,"ok":ok}), Err(e) => json!({"t":"rpc","id":id,"err":e}) };

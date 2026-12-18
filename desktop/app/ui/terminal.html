@@ -14,6 +14,7 @@
 <script src="agents.js" defer></script>
 <script src="ssh.js" defer></script>
 <script src="historico.js" defer></script>
+<script src="agente.js" defer></script>
 <script src="aurora.js" defer></script>
 <script src="app.js" type="module"></script>
 <script src="aparencia.js" defer></script>
@@ -71,6 +72,7 @@
       <div class="term-tabs" role="tablist" aria-label="Terminais abertos" id="tabs"></div>
     </div>
     <div class="status-banner" role="status" id="upd-banner" hidden><span id="upd-t"></span><span class="inline"><button type="button" id="upd-go">Atualizar agora</button><button type="button" id="upd-x" aria-label="Dispensar">×</button></span></div>
+    <div class="status-banner warn" role="status" id="agb" hidden><span id="agb-t"></span><span class="inline"><button type="button" id="agb-log">Registro</button><button type="button" class="btn-danger" id="agb-cut">Cortar</button></span></div>
     <div class="status-banner" role="status" id="banner" hidden><span id="banner-t"></span><span class="inline" id="banner-a"></span></div>
     <section class="ssh-panel aurora-pane" id="ssh-panel" aria-labelledby="ssh-h" hidden>
       <div class="pane-l">
@@ -298,6 +300,9 @@
               <p class="field-error" role="alert" id="ap-err" hidden>Não foi possível salvar a aparência.</p>
               <label class="check toggle"><input type="checkbox" role="switch" id="autostart"> <span>Iniciar com o Windows<br><span class="muted">Abre o live-cmd na bandeja quando você entra no Windows.</span></span></label>
               <div class="alert alert-danger" role="alert" id="autostart-err" hidden><p>Não foi possível ativar o início com o Windows.</p></div>
+              <label class="check toggle"><input type="checkbox" role="switch" id="agent-key"> <span>Aceitar agente<br><span class="muted" id="agent-key-d">Deixa um agente de IA (conector MCP) controlar os terminais deste PC por 12 h.</span></span></label>
+              <button type="button" id="agent-key-renew" hidden>Renovar 12 h</button>
+              <details id="agl"><summary>Registro do agente (hoje)</summary><ul id="agl-l" class="small mono" style="max-height:30vh;overflow:auto;list-style:none;padding:0"></ul></details>
               <div class="look-grid">
                 <label for="ap-font">Fonte do terminal</label>
                 <select id="ap-font"><option>Fira Code</option><option>Cascadia Mono</option><option>Consolas</option><option>Courier New</option></select>
@@ -462,6 +467,14 @@
     <p class="small">Os arquivos vão para <code>archives</code> dentro dela. <span id="pick-p" class="mono"></span></p>
     <ul id="pick-l" class="tree-list" style="max-height:50vh;overflow:auto;list-style:none;padding:0"></ul>
     <div class="actions"><button type="button" id="pick-cancel">Cancelar</button><button type="button" id="pick-ok">Usar esta pasta</button></div>
+  </dialog>
+</div>
+<div class="dialog-scrim" id="agc-scrim" hidden>
+  <dialog open aria-modal="true" aria-labelledby="agc-t" aria-describedby="agc-d" id="agc">
+    <h3 id="agc-t">Agente quer fechar um terminal</h3>
+    <p id="agc-d"></p>
+    <p class="small muted">Sem resposta em 2 minutos, o pedido é recusado.</p>
+    <div class="actions"><button type="button" id="agc-no">Recusar</button><button type="button" class="btn-danger" id="agc-ok">Permitir</button></div>
   </dialog>
 </div>
 <div class="dialog-scrim" id="ask-scrim" hidden>

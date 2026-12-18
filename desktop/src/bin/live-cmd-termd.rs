@@ -33,6 +33,7 @@ fn main() {
     hlog(&format!("termd: iniciado (build {}, ipc {})", ipc::BUILD, ipc::IPC_VERSION));
 
     // Avisos do provedor do celular (aparência mudou, agente esperando) vão para o app, se estiver aberto.
+    live_cmd_echo::agente::init(dir.clone());
     let events = ipc::Events::default();
     let ev = events.clone();
     extras::set_provider(Arc::new(AppProvider::new(dir.clone()).with_notify(Arc::new(move |e: &str, v| ev.send(e, v)))));

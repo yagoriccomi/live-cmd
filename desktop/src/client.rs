@@ -864,6 +864,69 @@ mod tests {
         std::fs::write(&ep.token_file, &good).unwrap();
         assert_eq!(ipc::probe(&ep).unwrap().ipc_version, ipc::IPC_VERSION);
 
+        // 070 fatia 1: agente recusado com a chave desligada; ligada, entra; o app segue igual nos dois casos.
+        crate::agente::init(dir.clone());
+        let _ = std::fs::remove_file(dir.join("agent.json"));
+        assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()));
+        assert!(ipc::probe(&ep).is_ok());
+        assert_eq!(sc.rpc("agent_key", json!({"on":true})).unwrap()["on"], true);
+        assert!(ipc::probe_agent(&ep, "teste").is_ok());
+        assert_eq!(sc.rpc("agent_key", json!({"on":false})).unwrap()["on"], false);
+        assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()));
+        assert!(ipc::probe(&ep).is_ok());
+
+        // 070 fatia 2: o conector (MCP) lista e lê a sessão criada pelo app.
+        sc.rpc("agent_key", json!({"on":true})).unwrap();
+        let mut a = ipc::AgentConn::connect(&ep, "teste", || {}).unwrap();
+        let r = crate::agente::mcp(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"listar_alvos","arguments":{}}}"#, &mut |n, v| a.call(n, v)).unwrap();
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("\"local\""));
+        let l = a.call("listar_sessoes", &json!({})).unwrap();
+        assert!(l.as_array().unwrap().iter().any(|s| s["session_id"] == sid.as_str()));
+        let lido = a.call("ler_sessao", &json!({"sessao":sid})).unwrap();
+        assert!(lido["historico"].as_str().unwrap().contains("termd-um"), "{lido}");
+        assert!(lido["tela"].is_string());
+        assert_eq!(a.call("ler_sessao", &json!({"sessao":sid,"alvo":"outro"})).unwrap_err(), "TARGET_UNKNOWN");
+
+        // 070 fatia 3: escrita chega ao terminal; fechar sem resposta recusa; com "Permitir" fecha.
+        a.call("enviar", &json!({"sessao":sid,"texto":"echo agente-escreveu\r"})).unwrap();
+        wait_output(&rx, &sid, "agente-escreveu");
+        let nova = a.call("criar_sessao", &json!({"nome":"do-agente"})).unwrap()["sessao"].as_str().unwrap().to_owned();
+        a.call("renomear", &json!({"sessao":nova,"nome":"renomeada"})).unwrap();
+        let viva = |id: &str| c.request(json!({"type":"session_list"})).unwrap()["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == id).map(|s| s["label"].clone());
+        assert_eq!(viva(&nova), Some(json!("renomeada")));
+        crate::agente::PRAZO_CONFIRMA_MS.store(300, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(a.call("fechar", &json!({"sessao":nova})).unwrap_err(), "DENIED");
+        assert!(viva(&nova).is_some(), "sem resposta não fecha");
+        crate::agente::PRAZO_CONFIRMA_MS.store(10_000, std::sync::atomic::Ordering::Relaxed);
+        let (ptx, prx) = std::sync::mpsc::channel();
+        sc.watch(move |ev, v| if ev == "agent-confirm" { let _ = ptx.send(v); });
+        std::thread::sleep(Duration::from_millis(300));
+        let fechando = { let ep = ep.clone(); let nova = nova.clone(); std::thread::spawn(move || ipc::AgentConn::connect(&ep, "teste", || {}).unwrap().call("fechar", &json!({"sessao":nova}))) };
+        let pedido = prx.recv_timeout(Duration::from_secs(5)).expect("pedido de confirmação no app");
+        assert_eq!((pedido["agente"].as_str(), pedido["acao"].as_str(), pedido["rotulo"].as_str()), (Some("teste"), Some("fechar"), Some("renomeada")));
+        assert_eq!(sc.rpc("agent_answer", json!({"id":pedido["id"],"ok":true})).unwrap(), true);
+        assert_eq!(fechando.join().unwrap(), Ok(json!(true)));
+        crate::agente::PRAZO_CONFIRMA_MS.store(120_000, std::sync::atomic::Ordering::Relaxed);
+
+        // 070 fatia 4: ações (inclusive a recusa) no registro do dia; "Cortar" derruba o agente em menos de 1 s.
+        let reg = sc.rpc("agent_log", json!({})).unwrap();
+        let f: Vec<(String, String)> = reg.as_array().unwrap().iter().map(|l| (l["ferramenta"].as_str().unwrap().into(), l["resultado"].as_str().unwrap().into())).collect();
+        for x in [("listar_sessoes", "ok"), ("ler_sessao", "ok"), ("enviar", "ok"), ("criar_sessao", "ok"), ("renomear", "ok"), ("fechar", "DENIED"), ("fechar", "ok"), ("ler_sessao", "TARGET_UNKNOWN")] {
+            assert!(f.contains(&(x.0.into(), x.1.into())), "{x:?} no registro: {f:?}");
+        }
+        assert!(reg.as_array().unwrap().iter().all(|l| l["agente"] == "teste" && l["origem"] == "local" && l["hora"].is_u64()));
+        assert!(sc.rpc("agent_list", json!({})).unwrap().as_array().unwrap().contains(&json!("teste")));
+        let (ctx, crx) = std::sync::mpsc::channel();
+        let mut b = ipc::AgentConn::connect(&ep, "outro", move || { let _ = ctx.send(()); }).unwrap();
+        assert!(sc.rpc("agent_list", json!({})).unwrap().as_array().unwrap().contains(&json!("outro")));
+        let t0 = std::time::Instant::now();
+        sc.rpc("agent_cut", json!({})).unwrap();
+        crx.recv_timeout(Duration::from_secs(1)).expect("Cortar derruba o agente");
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert_eq!(b.call("listar_sessoes", &json!({})).unwrap_err(), "NOT_CONNECTED");
+        assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()), "Cortar desliga a chave");
+        drop(a);
+
         c.request(json!({"type":"session_close","session_id":sid})).unwrap();
         sc.shutdown().unwrap();
         t.join().unwrap();

@@ -1,5 +1,6 @@
 //! Host live-cmd como biblioteca: o binário (`main.rs`) e o app de bandeja (D5b) usam [`Service`].
 mod auth;
+pub mod agente;
 mod client;
 mod conpty;
 pub mod appdata;
@@ -240,6 +241,31 @@ pub fn local_offset_min() -> i32 {
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 fn hub() -> MutexGuard<'static, Hub> { HUB.lock().unwrap_or_else(|e| e.into_inner()) }
+/// 070: tela atual e histórico (texto, sem ANSI) de uma sessão, para o agente.
+pub(crate) fn agent_read(sid: &str) -> Option<Value> {
+    let s = auth::uuid_bytes(sid)?;
+    let h = hub();
+    let tela = h.screens.get(&s)?.text();
+    let (cols, _) = h.s.size(&s)?;
+    // ponytail: histórico = até 500 linhas dos últimos 64 KiB do buffer; paginar se o agente precisar de mais.
+    let mut p = screen::Screen::new(cols, 500, false);
+    p.feed(&h.s.tail(&s, 64 * 1024)?);
+    Some(json!({"tela": tela, "historico": p.text()}))
+}
+/// 070: digita na sessão como o usuário digitaria; `false` se a sessão não existe.
+pub(crate) fn agent_type(sid: &str, data: &[u8]) -> bool {
+    let Some(s) = auth::uuid_bytes(sid) else { return false };
+    let mut h = hub();
+    if h.s.size(&s).is_none() { return false; }
+    h.s.type_in(&s, data);
+    true
+}
+/// 070: perfil padrão do `criar_sessao` (o primeiro da lista).
+pub(crate) fn agent_profile() -> Option<String> { hub().profiles.first().map(|p| p.0.clone()) }
+/// 070: nome da sessão para o pedido de confirmação.
+pub(crate) fn agent_label(sid: &str) -> String {
+    hub().s.list().into_iter().find(|x| x["session_id"] == sid).map_or(String::new(), |x| x["label"].as_str().unwrap_or("").into())
+}
 /// DPAPI do usuário: só esta conta do Windows decifra a saída salva em `sessions.json`.
 fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
