@@ -34,3 +34,9 @@ Possível conflito: `agente.rs` e `main.rs` também são do Revisor (070 fatias 
 
 - Fase 2 do 073: pareamento e SSH, descrita no ticket.
 - 075: perguntar ao sair.
+
+## Verificação independente
+
+Veredito PASS: build, `cargo test --lib` (264 passaram), E2E `098`, `099` e `100`, e sondas contra o daemon e o app real. A conexão do agente não ouve eventos nem forja `agent_app_reply`. Nenhuma ferramenta de parear, SSH ou "Aceitar agente" foi anunciada. Os argumentos inválidos são recusados.
+
+Observação sem bloqueio: o app é considerado aberto quando há qualquer conexão comum ao daemon. Se a conexão de eventos do app cair e outra conexão dele continuar aberta, a ação do agente espera o prazo de 120 s e só então devolve "o live-cmd não está aberto". Melhoria possível: contar só a conexão de eventos do app.
