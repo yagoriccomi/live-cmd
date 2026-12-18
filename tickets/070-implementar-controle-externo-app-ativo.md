@@ -30,3 +30,5 @@ Desenho em [`docs/planos/SPEC-controle-externo-app-ativo.md`](../docs/planos/SPE
 10. App Android igual a um PC: origem do agente, código TOTP e "Permitir/Recusar". Teste: agente pelo celular comanda o PC e é recusado sem código.
 
 Decisões das perguntas abertas: `answers/2026_12_18 gerenciador-terminais-remoto 040.md`.
+
+- Fatia 6 (TOTP e autorização local, daemon): `cd desktop && cargo test --lib totp` 8 passaram (vetores RFC 6238, anti-replay, bloqueio, prazo, DPAPI). `cargo test` completo: 245 ok, 1 falha instável e diferente por rodada (`caps_probe_responde_sem_derrubar`, depois `pipe_sessao_sobrevive_a_reconexao`), ambas passam isoladas; fora do módulo novo.

@@ -16,6 +16,7 @@ mod screen;
 mod session;
 pub mod stats;
 pub mod ssh;
+pub mod totp;
 pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link};
 pub use screen::cursor_line;
 pub use proto::{AGENTS, valid_args};
