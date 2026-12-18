@@ -907,6 +907,24 @@ mod tests {
         assert_eq!(sc.rpc("agent_answer", json!({"id":pedido["id"],"ok":true})).unwrap(), true);
         assert_eq!(fechando.join().unwrap(), Ok(json!(true)));
         crate::agente::PRAZO_CONFIRMA_MS.store(120_000, std::sync::atomic::Ordering::Relaxed);
+
+        // 070 fatia 4: ações (inclusive a recusa) no registro do dia; "Cortar" derruba o agente em menos de 1 s.
+        let reg = sc.rpc("agent_log", json!({})).unwrap();
+        let f: Vec<(String, String)> = reg.as_array().unwrap().iter().map(|l| (l["ferramenta"].as_str().unwrap().into(), l["resultado"].as_str().unwrap().into())).collect();
+        for x in [("listar_sessoes", "ok"), ("ler_sessao", "ok"), ("enviar", "ok"), ("criar_sessao", "ok"), ("renomear", "ok"), ("fechar", "DENIED"), ("fechar", "ok"), ("ler_sessao", "TARGET_UNKNOWN")] {
+            assert!(f.contains(&(x.0.into(), x.1.into())), "{x:?} no registro: {f:?}");
+        }
+        assert!(reg.as_array().unwrap().iter().all(|l| l["agente"] == "teste" && l["origem"] == "local" && l["hora"].is_u64()));
+        assert!(sc.rpc("agent_list", json!({})).unwrap().as_array().unwrap().contains(&json!("teste")));
+        let (ctx, crx) = std::sync::mpsc::channel();
+        let mut b = ipc::AgentConn::connect(&ep, "outro", move || { let _ = ctx.send(()); }).unwrap();
+        assert!(sc.rpc("agent_list", json!({})).unwrap().as_array().unwrap().contains(&json!("outro")));
+        let t0 = std::time::Instant::now();
+        sc.rpc("agent_cut", json!({})).unwrap();
+        crx.recv_timeout(Duration::from_secs(1)).expect("Cortar derruba o agente");
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert_eq!(b.call("listar_sessoes", &json!({})).unwrap_err(), "NOT_CONNECTED");
+        assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()), "Cortar desliga a chave");
         drop(a);
 
         c.request(json!({"type":"session_close","session_id":sid})).unwrap();

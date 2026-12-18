@@ -355,6 +355,8 @@ function agentKeyShow(k) {
   $("agent-key-renew").hidden = !on;
   $("agent-key-d").textContent = on ? `Ligado até ${new Date(k.until_ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : "Deixa um agente de IA (conector MCP) controlar os terminais deste PC por 12 h.";
 }
+window.agentKeyShow = agentKeyShow;
+window.openTab = (n) => tab(n);
 async function agentKeySet(on) {
   try { agentKeyShow(await invoke("agent_key", { on })); } catch { invoke("agent_key", {}).then(agentKeyShow, () => agentKeyShow(null)); }
 }

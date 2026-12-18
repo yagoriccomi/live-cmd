@@ -72,6 +72,7 @@
       <div class="term-tabs" role="tablist" aria-label="Terminais abertos" id="tabs"></div>
     </div>
     <div class="status-banner" role="status" id="upd-banner" hidden><span id="upd-t"></span><span class="inline"><button type="button" id="upd-go">Atualizar agora</button><button type="button" id="upd-x" aria-label="Dispensar">×</button></span></div>
+    <div class="status-banner warn" role="status" id="agb" hidden><span id="agb-t"></span><span class="inline"><button type="button" id="agb-log">Registro</button><button type="button" class="btn-danger" id="agb-cut">Cortar</button></span></div>
     <div class="status-banner" role="status" id="banner" hidden><span id="banner-t"></span><span class="inline" id="banner-a"></span></div>
     <section class="ssh-panel aurora-pane" id="ssh-panel" aria-labelledby="ssh-h" hidden>
       <div class="pane-l">
@@ -301,6 +302,7 @@
               <div class="alert alert-danger" role="alert" id="autostart-err" hidden><p>Não foi possível ativar o início com o Windows.</p></div>
               <label class="check toggle"><input type="checkbox" role="switch" id="agent-key"> <span>Aceitar agente<br><span class="muted" id="agent-key-d">Deixa um agente de IA (conector MCP) controlar os terminais deste PC por 12 h.</span></span></label>
               <button type="button" id="agent-key-renew" hidden>Renovar 12 h</button>
+              <details id="agl"><summary>Registro do agente (hoje)</summary><ul id="agl-l" class="small mono" style="max-height:30vh;overflow:auto;list-style:none;padding:0"></ul></details>
               <div class="look-grid">
                 <label for="ap-font">Fonte do terminal</label>
                 <select id="ap-font"><option>Fira Code</option><option>Cascadia Mono</option><option>Consolas</option><option>Courier New</option></select>

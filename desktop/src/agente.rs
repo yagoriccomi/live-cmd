@@ -33,11 +33,61 @@ impl Chave {
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Pasta de dados do daemon (o termd chama no início; testes apontam para uma pasta temporária).
-pub fn init(dir: PathBuf) { *DIR.lock().unwrap() = Some(dir); }
+pub fn init(dir: PathBuf) {
+    limpar_registro(&dir.join("agente"), now_ms());
+    *DIR.lock().unwrap() = Some(dir);
+}
 pub(crate) fn dir() -> PathBuf {
     DIR.lock().unwrap().clone().or_else(|| crate::default_data_dir().ok()).unwrap_or_else(std::env::temp_dir)
 }
 pub(crate) fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+// --- Registro (spec §6): um arquivo JSON-por-linha por dia em `<dados>/agente/AAAA-MM-DD.jsonl`, 30 dias.
+const RETENCAO_DIAS: u64 = 30;
+fn dia(ms: u64) -> String {
+    // Data civil local (algoritmo de Howard Hinnant, dias desde 1970-01-01).
+    let z = ((ms as i64 + crate::local_offset_min() as i64 * 60_000).div_euclid(86_400_000)) + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}-{:02}-{:02}", yoe + era * 400 + (m <= 2) as i64, m, d)
+}
+/// Apaga os dias além da retenção (chamado ao abrir o daemon).
+fn limpar_registro(pasta: &Path, agora: u64) {
+    let limite = dia(agora.saturating_sub(RETENCAO_DIAS * 86_400_000));
+    for e in std::fs::read_dir(pasta).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.ends_with(".jsonl") && n[..n.len() - 6] < *limite { let _ = std::fs::remove_file(e.path()); }
+    }
+}
+fn resumo(v: &Value) -> Value {
+    match v.as_str() { Some(t) if t.chars().count() > 200 => json!(t.chars().take(200).collect::<String>() + "…"), _ => v.clone() }
+}
+/// Uma linha no registro do dia; também avisa o app (`agent-log`) para a lista ao vivo.
+fn registrar(cx: &Ctx, ferramenta: &str, a: &Value, res: &Result<Value, String>) {
+    use std::io::Write;
+    let agora = now_ms();
+    let mut l = json!({"hora":agora,"origem":"local","agente":cx.nome,"alvo":a["alvo"].as_str().unwrap_or("local"),"ferramenta":ferramenta,
+        "sessao":a["sessao"],"resultado":match res { Ok(_) => "ok".into(), Err(e) => e.clone() }});
+    for k in ["texto", "nome"] { if a[k].is_string() { l[k] = resumo(&a[k]); } }
+    let pasta = dir().join("agente");
+    let _ = std::fs::create_dir_all(&pasta);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(pasta.join(dia(agora) + ".jsonl")) { let _ = writeln!(f, "{l}"); }
+    cx.ev.send("agent-log", l);
+}
+/// Últimas `n` linhas do registro de hoje (lista no app).
+fn ler_registro(n: usize) -> Vec<Value> {
+    let t = std::fs::read_to_string(dir().join("agente").join(dia(now_ms()) + ".jsonl")).unwrap_or_default();
+    let v: Vec<Value> = t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    v[v.len().saturating_sub(n)..].to_vec()
+}
+
+// --- Agentes conectados e corte (spec §6: barra "Agente conectado" com "Cortar").
+static CONECTADOS: Mutex<Vec<(u64, String, Arc<tokio::sync::Notify>)>> = Mutex::new(Vec::new());
+static CONEXAO: AtomicU64 = AtomicU64::new(0);
+fn conectados() -> Value { json!(CONECTADOS.lock().unwrap().iter().map(|c| c.1.clone()).collect::<Vec<_>>()) }
 
 /// Prazo para o usuário responder "Permitir/Recusar"; sem resposta, recusa (spec §6). Testes encurtam.
 pub static PRAZO_CONFIRMA_MS: AtomicU64 = AtomicU64::new(120_000);
@@ -69,6 +119,13 @@ pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
             let tx = args["id"].as_u64().and_then(|id| PENDENTES.lock().unwrap().get_or_insert_default().remove(&id));
             Ok(json!(tx.is_some_and(|t| t.send(args["ok"].as_bool() == Some(true)).is_ok())))
         }
+        "agent_list" => Ok(conectados()),
+        "agent_log" => Ok(json!(ler_registro(args["n"].as_u64().unwrap_or(200) as usize))),
+        // Cortar: derruba todos os agentes já e desliga a chave (o conector não reconecta sozinho).
+        "agent_cut" => {
+            for c in CONECTADOS.lock().unwrap().iter() { c.2.notify_one(); }
+            Chave::gravar(&dir(), false, now_ms()).map(|c| json!(c))
+        }
         _ => Err("INVALID_MESSAGE".into()),
     }
 }
@@ -77,13 +134,21 @@ pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
 pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R, mut w: W, d: Arc<dyn ipc::Daemon>, nome: String, ev: ipc::Events) {
     let c = d.local(Box::new(|_| {})).ok().map(Arc::new);
     let cx = Ctx { nome, ev };
-    while let Ok(m) = ipc::read_msg(&mut r).await {
-        let Msg::Json(v) = m else { continue };
+    let (id, corte) = (CONEXAO.fetch_add(1, Relaxed), Arc::new(tokio::sync::Notify::new()));
+    CONECTADOS.lock().unwrap().push((id, cx.nome.clone(), corte.clone()));
+    cx.ev.send("agent-conn", conectados());
+    loop {
+        // O corte interrompe até um "fechar" à espera de resposta.
+        let v = tokio::select! { m = ipc::read_msg(&mut r) => match m { Ok(Msg::Json(v)) => v, Ok(_) => continue, Err(_) => break }, _ = corte.notified() => break };
         if v["t"] != "tool" { continue; }
-        let res = ferramenta(v["name"].as_str().unwrap_or(""), &v["args"], c.clone(), &cx).await;
+        let name = v["name"].as_str().unwrap_or("");
+        let res = tokio::select! { x = ferramenta(name, &v["args"], c.clone(), &cx) => x, _ = corte.notified() => break };
+        registrar(&cx, name, &v["args"], &res);
         let m = match res { Ok(ok) => json!({"t":"tool","id":v["id"],"ok":ok}), Err(e) => json!({"t":"tool","id":v["id"],"err":e}) };
         if w.write_all(&ipc::pack_json(&m)).await.is_err() { break; }
     }
+    CONECTADOS.lock().unwrap().retain(|x| x.0 != id);
+    cx.ev.send("agent-conn", conectados());
 }
 
 struct Ctx { nome: String, ev: ipc::Events }
@@ -179,6 +244,22 @@ mod tests {
         assert_eq!(r["result"]["isError"], true);
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().starts_with("controle desligado"));
         assert_eq!(mcp("{", &mut nada).unwrap()["error"]["code"], -32700);
+    }
+    #[test]
+    fn dia_civil_e_retencao() {
+        let off = crate::local_offset_min() as i64 * 60_000;
+        assert_eq!(dia((1_766_016_000_000i64 - off) as u64), "2025-12-18");
+        assert_eq!(dia((951_782_400_000i64 - off) as u64), "2000-02-29");
+        let p = std::env::temp_dir().join(format!("live-cmd-agente-reg-{}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        let agora = 1_766_016_000_000u64;
+        let (velho, novo) = (dia(agora - 31 * 86_400_000), dia(agora - 29 * 86_400_000));
+        for n in [&velho, &novo] { std::fs::write(p.join(format!("{n}.jsonl")), "{}").unwrap(); }
+        limpar_registro(&p, agora);
+        assert!(!p.join(format!("{velho}.jsonl")).exists());
+        assert!(p.join(format!("{novo}.jsonl")).exists());
+        let _ = std::fs::remove_dir_all(&p);
+        assert_eq!(resumo(&json!("a".repeat(250))).as_str().unwrap().chars().count(), 201);
     }
     #[test]
     fn chave_desligada_por_padrao_e_expira_em_12h() {

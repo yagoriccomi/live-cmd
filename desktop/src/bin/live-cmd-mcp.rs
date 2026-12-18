@@ -6,18 +6,20 @@ use std::io::{BufRead, Write};
 fn main() {
     let nome = std::env::var("LIVE_CMD_AGENT").unwrap_or_else(|_| "agente".into());
     let mut conn: Option<ipc::AgentConn> = None;
+    let ligar = |nome: &str| -> Result<ipc::AgentConn, String> {
+        let ep = ipc::Endpoint::user()?;
+        ipc::AgentConn::connect(&ep, nome, || {}).map_err(|e| match e { ipc::Fail::Agent(e) => e, _ => "NOT_RUNNING".into() })
+    };
     let mut call = |n: &str, a: &serde_json::Value| -> Result<serde_json::Value, String> {
-        // Conecta na primeira chamada e de novo se o daemon caiu ou cortou o agente.
-        if conn.is_none() {
-            let ep = ipc::Endpoint::user()?;
-            conn = Some(ipc::AgentConn::connect(&ep, &nome, || {}).map_err(|e| match e {
-                ipc::Fail::Agent(e) => e,
-                _ => "NOT_RUNNING".into(),
-            })?);
+        // Conecta na primeira chamada; pipe caído (daemon reiniciou ou "Cortar"): reconecta uma vez e repete.
+        for _ in 0..2 {
+            if conn.is_none() { conn = Some(ligar(&nome)?); }
+            match conn.as_mut().unwrap().call(n, a) {
+                Err(e) if e == "NOT_CONNECTED" => conn = None,
+                r => return r,
+            }
         }
-        let r = conn.as_mut().unwrap().call(n, a);
-        if r.as_ref().is_err_and(|e| e == "NOT_CONNECTED") { conn = None; }
-        r
+        Err("NOT_RUNNING".into())
     };
     let mut out = std::io::stdout().lock();
     for linha in std::io::stdin().lock().lines() {
