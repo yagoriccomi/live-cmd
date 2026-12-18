@@ -344,10 +344,13 @@ impl Hub {
             let (cols, rows) = (x.cols.max(1), x.rows.max(1));
             // Sessão SSH volta "desconectada", sem processo; a de destino inválido (arquivo editado à mão) é descartada.
             let dormant = x.ssh.is_some();
+            // Perfil apagado de `profiles.json`: volta no primeiro perfil, com aviso, em vez de sumir.
+            let lost = !dormant && !self.profiles.iter().any(|p| p.0 == x.profile);
+            let profile = if lost { self.profiles.first().map(|p| p.0.clone()).unwrap_or_default() } else { x.profile.clone() };
             let opened = match x.ssh.filter(|t| t.check().is_ok()) {
                 Some(t) => self.open_ssh_dormant(sid, t, cwd, label, cols, rows, now_ms()),
                 None if dormant => continue,
-                None => self.open(Some(sid), &x.profile, cwd, label, cols, rows, now_ms()),
+                None => self.open(Some(sid), &profile, cwd, label, cols, rows, now_ms()),
             };
             if opened.is_err() { continue; }
             if x.created > 0 { self.s.set_created(sid, x.created); }
@@ -357,6 +360,7 @@ impl Hub {
             // Sai da tela alternativa e zera cores de um programa que estava aberto; depois, o separador.
             out.extend_from_slice("\x1b[?1049l\x1b[0m\r\n\x1b[2m— sessão restaurada —\x1b[0m\r\n".as_bytes());
             if dormant { out.extend_from_slice(SSH_DORMANT.as_bytes()); }
+            if lost { out.extend_from_slice(format!("\x1b[33mperfil \"{}\" não existe mais; aberto em \"{}\".\x1b[0m\r\n", x.profile, profile).as_bytes()); }
             self.pty(sid, conpty::Ev::Output(out));
             if dormant { self.quiet_exit = true; self.pty(sid, conpty::Ev::Exit(0)); self.quiet_exit = false; continue; }
             if let Some(a) = x.agent.filter(|a| proto::valid_agent_id(a)) { self.start_ai(sid, a, x.args, true); }
@@ -1740,6 +1744,27 @@ TURN_TTL_S=21600
         let t = String::from_utf8_lossy(&tail);
         assert!(t.contains("marca-persist") && t.contains("sessão restaurada"), "{t}");
         let _ = b.s.close(keep);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    /// Perfil apagado entre reinícios: a sessão volta no primeiro perfil, com aviso, em vez de sumir.
+    #[test]
+    fn restore_sem_perfil_usa_o_primeiro() {
+        let dir = std::env::temp_dir().join(format!("live-cmd-semperfil-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("sessions.json");
+        let cmd = |id: &str| (id.to_string(), Profile { label: "cmd".into(), command: "cmd.exe".into(), osc: false });
+        let mut a = Hub { profiles: vec![cmd("test-velho")], store: Some(store.clone()), ..Default::default() };
+        let sid = a.open(None, "test-velho", None, Some("obra".into()), 80, 24, now_ms()).unwrap();
+        a.save();
+        let _ = a.s.close(sid);
+        let mut b = Hub { profiles: vec![cmd("test-novo")], ..Default::default() };
+        b.restore(read_saved(&store));
+        assert_eq!(b.s.size(&sid), Some((80, 24)), "sessão não some");
+        assert_eq!(b.prof.get(&sid).map(String::as_str), Some("test-novo"));
+        let t = String::from_utf8_lossy(&b.s.saved(1 << 20).remove(0).4).into_owned();
+        assert!(t.contains("perfil \"test-velho\" não existe mais"), "{t}");
+        let _ = b.s.close(sid);
         let _ = std::fs::remove_dir_all(dir);
     }
     /// Renomear grava no host na hora: reiniciar o daemon logo depois mantém o nome novo.
