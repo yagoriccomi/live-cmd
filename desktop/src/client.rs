@@ -942,6 +942,20 @@ mod tests {
         let reg = sc.rpc("agent_log", json!({})).unwrap();
         assert!(reg.as_array().unwrap().iter().any(|l| l["ferramenta"] == "fechar" && l["resultado"] == "CUT" && l["sessao"] == alvo.as_str()), "{reg}");
 
+        // O agente sai no meio de um "fechar" à espera: o pedido some do app e um "Permitir" atrasado não fecha.
+        sc.rpc("agent_key", json!({"on":true})).unwrap();
+        { let (ep, alvo) = (ep.clone(), alvo.clone()); ipc::block(async move {
+            use tokio::io::AsyncWriteExt;
+            let mut c = ipc::connect_as(&ep, false, Some("teste")).await.unwrap();
+            c.pipe.write_all(&ipc::pack_json(&json!({"t":"tool","id":1,"name":"fechar","args":{"sessao":alvo}}))).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }); }
+        let pedido = prx.recv_timeout(Duration::from_secs(5)).expect("pedido de confirmação no app");
+        assert_eq!(erx.recv_timeout(Duration::from_secs(1)).expect("pedido fechado quando o agente sai")["id"], pedido["id"]);
+        assert_eq!(sc.rpc("agent_answer", json!({"id":pedido["id"],"ok":true})).unwrap(), json!(false));
+        assert!(viva(&alvo).is_some(), "agente que saiu não fecha");
+        assert_eq!(sc.rpc("agent_list", json!({})).unwrap(), json!([]));
+
         // Desligar a chave nas Configurações derruba quem já está conectado.
         sc.rpc("agent_key", json!({"on":true})).unwrap();
         let (dtx, drx) = std::sync::mpsc::channel();

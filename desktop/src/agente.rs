@@ -25,7 +25,10 @@ impl Chave {
     pub fn gravar(dir: &Path, on: bool, agora_ms: u64) -> Result<Chave, String> {
         let c = Chave { on, until_ms: if on { agora_ms + PRAZO_MS } else { 0 } };
         std::fs::create_dir_all(dir).map_err(|_| "IO_ERROR")?;
-        std::fs::write(dir.join(ARQUIVO), serde_json::to_vec(&c).unwrap()).map_err(|_| "IO_ERROR")?;
+        // Temporário e renomeia: `carregar` roda a cada pedido e não pode ler o arquivo vazio no meio da gravação.
+        let tmp = dir.join("agent.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&c).unwrap()).map_err(|_| "IO_ERROR")?;
+        std::fs::rename(&tmp, dir.join(ARQUIVO)).map_err(|_| "IO_ERROR")?;
         Ok(c)
     }
     pub fn aceita(&self, agora_ms: u64) -> bool { self.on && agora_ms < self.until_ms }
@@ -143,7 +146,14 @@ pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
 }
 
 /// Conexão de agente no pipe: pedidos `{"t":"tool","id","name","args"}`, respostas `{"t":"tool","id","ok"|"err"}`.
-pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R, mut w: W, d: Arc<dyn ipc::Daemon>, nome: String, ev: ipc::Events) {
+pub(crate) async fn serve<R: AsyncRead + Unpin + Send + 'static, W: AsyncWrite + Unpin>(mut r: R, mut w: W, d: Arc<dyn ipc::Daemon>, nome: String, ev: ipc::Events) {
+    // Leitura em tarefa própria: o agente que sai no meio de um "fechar" à espera é notado (`saiu`) sem perder pedidos.
+    let (ptx, mut pedidos) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let saiu = Arc::new(tokio::sync::Notify::new());
+    let leitor = { let saiu = saiu.clone(); tokio::spawn(async move {
+        loop { match ipc::read_msg(&mut r).await { Ok(Msg::Json(v)) => if ptx.send(v).is_err() { break }, Ok(_) => {}, Err(_) => break } }
+        saiu.notify_one();
+    }) };
     let c = d.local(Box::new(|_| {})).ok().map(Arc::new);
     let cx = Ctx { nome, ev };
     let (id, corte) = (CONEXAO.fetch_add(1, Relaxed), Arc::new(tokio::sync::Notify::new()));
@@ -151,7 +161,7 @@ pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R,
     cx.ev.send("agent-conn", conectados());
     loop {
         // O corte interrompe até um "fechar" à espera de resposta.
-        let v = tokio::select! { m = ipc::read_msg(&mut r) => match m { Ok(Msg::Json(v)) => v, Ok(_) => continue, Err(_) => break }, _ = corte.notified() => break };
+        let v = tokio::select! { v = pedidos.recv() => match v { Some(v) => v, None => break }, _ = corte.notified() => break };
         if v["t"] != "tool" { continue; }
         let name = v["name"].as_str().unwrap_or("");
         // A chave vence (12 h) com o agente conectado: recusa o pedido e derruba a conexão.
@@ -164,11 +174,13 @@ pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R,
         let res = tokio::select! {
             x = ferramenta(name, &v["args"], c.clone(), &cx) => x,
             _ = corte.notified() => { registrar(&cx, name, &v["args"], &Err("CUT".into())); break }
+            _ = saiu.notified() => { registrar(&cx, name, &v["args"], &Err("GONE".into())); break }
         };
         registrar(&cx, name, &v["args"], &res);
         let m = match res { Ok(ok) => json!({"t":"tool","id":v["id"],"ok":ok}), Err(e) => json!({"t":"tool","id":v["id"],"err":e}) };
         if w.write_all(&ipc::pack_json(&m)).await.is_err() { break; }
     }
+    leitor.abort();
     CONECTADOS.lock().unwrap().retain(|x| x.0 != id);
     cx.ev.send("agent-conn", conectados());
 }
