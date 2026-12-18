@@ -1,6 +1,6 @@
 # SPEC — Controle externo do app ativo (069)
 
-Decisões do usuário: [`answers/2026_12_18 gerenciador-terminais-remoto 038.md`](../../answers/2026_12_18%20gerenciador-terminais-remoto%20038.md). Esta spec responde às perguntas 6 a 8 do ticket 069 e define o formato da autorização. Itens marcados "pendente" dependem de resposta em `questions/`.
+Decisões do usuário: [`answers/2026_12_18 gerenciador-terminais-remoto 038.md`](../../answers/2026_12_18%20gerenciador-terminais-remoto%20038.md). Esta spec responde às perguntas 6 a 8 do ticket 069 e define o formato da autorização. As perguntas abertas foram respondidas em `answers/2026_12_18 gerenciador-terminais-remoto 040.md`.
 
 ## 1. Superfície
 
@@ -16,7 +16,7 @@ Leitura (sem confirmação): listar sessões; ler tela atual e histórico de uma
 
 Escrita (sem confirmação): enviar texto e teclas a uma sessão; criar sessão; renomear; retomar chat encerrado; enviar instrução a um chat (regras da seção 7).
 
-Pede o sim do usuário na hora: fechar ou apagar sessão; remover chat; qualquer ação que conceda acesso novo (073, que também exige o segundo fator). O pedido aparece no app como aviso com "Permitir" e "Recusar"; sem resposta em 2 min, vale "Recusar". Onde o aviso aparece quando o alvo é outro PC: pendente: `questions/2026_12_18 069 confirmacao-onde.md`.
+Pede o sim do usuário na hora: fechar ou apagar sessão; remover chat; qualquer ação que conceda acesso novo (073, que também exige o segundo fator). O pedido aparece no app como aviso com "Permitir" e "Recusar"; sem resposta em 2 min, vale "Recusar". Quando o alvo é outro PC, o aviso aparece no PC de origem, onde o usuário está; o destino aceita a confirmação vinda de um par com autorização de 2 h válida (`answers/2026_12_18 gerenciador-terminais-remoto 040.md`, 1).
 
 Terminal de administrador (071): abrir ou escrever exige autorização do segundo fator (seção 4).
 
@@ -51,11 +51,11 @@ O código prova a B que o usuário tem o celular, sem A conhecer o segredo de B.
 - A autorização vive só na memória do daemon do destino. Reiniciar o app ou o PC a apaga (decisão 11).
 - Prazos: 2 h para pedidos vindos de outro PC; 4 h para terminal de administrador no próprio PC (o fluxo local é o mesmo, sem passo P2P: A = B).
 - Cada PC tem uma **época**: o número da versão do app. A autorização guarda a época do destino e a da origem.
-- Atualização (decisão 13): o PC atualizado reinicia, então perde as próprias autorizações e derruba os agentes conectados. Ao reconectar a cada par, ele envia "época nova", assinada com a chave de pareamento. O par que recebe apaga **todas** as autorizações que concedeu e que recebeu, de qualquer PC, e desconecta os agentes. PC desligado aplica ao reconectar. Limite: dois PCs que não falam com o atualizado mantêm a autorização entre si até ele aparecer ou o prazo vencer. Aceitar esse limite: pendente: `questions/2026_12_18 069 propagacao-atualizacao.md`.
-- Vencida a autorização com comando em andamento: pendente: `questions/2026_12_18 069 comando-ao-vencer.md`.
+- Atualização (decisão 13): o PC atualizado reinicia, então perde as próprias autorizações e derruba os agentes conectados. Ao reconectar a cada par, ele envia "época nova", assinada com a chave de pareamento. O par que recebe apaga **todas** as autorizações que concedeu e que recebeu, de qualquer PC, e desconecta os agentes. PC desligado aplica ao reconectar. Limite: dois PCs que não falam com o atualizado mantêm a autorização entre si até ele aparecer ou o prazo vencer. Esse limite é aceito; o prazo de 2 h fecha a janela (`answers/2026_12_18 gerenciador-terminais-remoto 040.md`, 2).
+- Vencida a autorização com comando em andamento: o comando já enviado termina e nova entrada é recusada até código novo (`answers/2026_12_18 gerenciador-terminais-remoto 040.md`, 3).
 
 ### 4.5 Uso local sem segundo fator
-Terminal comum no próprio PC não pede código (decisão 11). Se ainda existe uma chave "controle ligado por 12 h" no próprio PC (decisão 5), ou se basta a chave "aceitar agente": pendente: `questions/2026_12_18 069 chave-local.md`.
+Terminal comum no próprio PC não pede código (decisão 11). No próprio PC, a chave "aceitar agente" liga o agente por 12 h, renovadas com um clique no app, sem código (`answers/2026_12_18 gerenciador-terminais-remoto 040.md`, 4).
 
 ## 5. Indicador e interrupção
 - Com agente conectado, a barra do app mostra "Agente conectado: <nome>" com o alvo e o prazo. Botão "Cortar" desconecta todos os agentes na hora e revoga as autorizações daquele PC.
@@ -74,7 +74,7 @@ Terminal comum no próprio PC não pede código (decisão 11). Se ainda existe u
 - `retomar_chat` usa a retomada já existente (mesmo id de sessão).
 
 ## 8. Celular a distância (pergunta 6)
-O celular hoje é cliente P2P do PC, com as permissões que já tem. Se um agente pode comandar pelo caminho do celular (agente rodando fora dos PCs): pendente: `questions/2026_12_18 069 celular-distancia.md`. A aprovação pelo app Android como segundo fator é o 072.
+O celular hoje é cliente P2P do PC, com as permissões que já tem. O app Android tem as mesmas capacidades de um PC: pode ser origem do agente, digitar o código TOTP e mostrar "Permitir/Recusar". Entra como fatia própria, depois da versão desktop (`answers/2026_12_18 gerenciador-terminais-remoto 040.md`, 5). A aprovação pelo app Android como segundo fator é o 072.
 
 ## 9. Fatias de implementação (070)
 Cada fatia tem prova na instância isolada do e2e e prova de que o controle desligado recusa o agente.

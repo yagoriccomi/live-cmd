@@ -1,5 +1,5 @@
 # 069 — Pesquisa: controle externo do app ativo
-**Status:** Aberto
+**Status:** Fechado (Resolvido)
 **Tipo:** research
 **Origem:** Pedido do usuário (voz, 2026-12-18). Hoje um agente só consegue conferir o app real numa instância isolada de teste. Ele não consegue operar o app que o usuário está usando.
 **Relacionado:** [043 — E2E de sinalização local](043-e2e-sinalizacao-local.md), [019 — Tela do agente](019-tela-agente.md), [067 — Estados do chat](067-estados-chat.md).
@@ -36,3 +36,7 @@ Perguntas a responder:
 - Spec com a superfície escolhida, o modelo de autorização, o limite de leitura e escrita e o registro de ações.
 - Cada pergunta acima respondida, com as dúvidas que só o usuário decide levadas pela `perguntas-simples`.
 - Ticket 070 atualizado com as fatias de implementação e o plano de teste de cada uma.
+
+## Resultado (2026-12-18)
+
+Spec em `docs/planos/SPEC-controle-externo-app-ativo.md`; fatias no 070; perguntas respondidas em `answers/2026_12_18 gerenciador-terminais-remoto 040.md`.

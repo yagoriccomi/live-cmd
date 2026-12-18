@@ -27,4 +27,6 @@ Desenho em [`docs/planos/SPEC-controle-externo-app-ativo.md`](../docs/planos/SPE
 8. Época por versão e invalidação na atualização. Teste: versão nova num daemon apaga as autorizações do par.
 9. SSH pelo alvo. Teste: sessão SSH aberta pelo agente aparece no app.
 
-Perguntas abertas: `questions/2026_12_18 069 *.md`.
+10. App Android igual a um PC: origem do agente, código TOTP e "Permitir/Recusar". Teste: agente pelo celular comanda o PC e é recusado sem código.
+
+Decisões das perguntas abertas: `answers/2026_12_18 gerenciador-terminais-remoto 040.md`.
