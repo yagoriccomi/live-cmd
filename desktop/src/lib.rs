@@ -8,15 +8,13 @@ pub mod migr_chat;
 pub mod ipc;
 mod files;
 pub mod migr;
-// Sem isolamento de escrita C4, não habilitar staging nem aplicação no host.
-#[cfg(test)]
 mod migr_apply;
 mod proto;
 mod screen;
 mod session;
 pub mod stats;
 pub mod ssh;
-pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link};
+pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link, migration_supported, NO_MIGRATION};
 pub use screen::cursor_line;
 pub use proto::{AGENTS, valid_args};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, LazyLock, Mutex, MutexGuard, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
@@ -3117,6 +3115,8 @@ a=max-message-size:1024
     /// (Host 0.1.8 responde NOT_FOUND para esta sessão: ver `extras::CAPS_PROBE` e a fixture C3.)
     #[tokio::test]
     async fn caps_probe_responde_sem_derrubar() {
+        // `remote_raw_without_zstd_cap` desliga o `zstd` global enquanto segura HEAVY.
+        let _heavy = HEAVY.lock().await;
         let (host, _, _tmp) = store("caps");
         let otk = host.issue_otk(Instant::now()).unwrap();
         let (pc, l) = loopback(host.clone(), false).await.unwrap();
