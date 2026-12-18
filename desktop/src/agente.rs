@@ -1,9 +1,13 @@
 //! Controle externo por agente (ticket 070; SPEC-controle-externo-app-ativo).
 //! Chave "aceitar agente" (§4.5): persistida em `agent.json` na pasta de dados; ligada vale 12 h, renovadas ao ligar de novo.
 
+use crate::Client;
+use crate::ipc::{self, Msg};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 const ARQUIVO: &str = "agent.json";
 /// Prazo da chave ligada no próprio PC.
@@ -33,9 +37,101 @@ pub(crate) fn dir() -> PathBuf {
 }
 pub(crate) fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
+/// RPCs `agent_*` do app (conexão comum, nunca a do agente).
+pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
+    match op {
+        "agent_key" => match args["on"].as_bool() {
+            Some(on) => Chave::gravar(&dir(), on, now_ms()),
+            None => Ok(Chave::carregar(&dir())),
+        }.map(|c| json!(c)),
+        _ => Err("INVALID_MESSAGE".into()),
+    }
+}
+
+/// Conexão de agente no pipe: pedidos `{"t":"tool","id","name","args"}`, respostas `{"t":"tool","id","ok"|"err"}`.
+pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R, mut w: W, d: Arc<dyn ipc::Daemon>) {
+    let c = d.local(Box::new(|_| {})).ok().map(Arc::new);
+    while let Ok(m) = ipc::read_msg(&mut r).await {
+        let Msg::Json(v) = m else { continue };
+        if v["t"] != "tool" { continue; }
+        let res = ferramenta(v["name"].as_str().unwrap_or(""), &v["args"], c.clone()).await;
+        let m = match res { Ok(ok) => json!({"t":"tool","id":v["id"],"ok":ok}), Err(e) => json!({"t":"tool","id":v["id"],"err":e}) };
+        if w.write_all(&ipc::pack_json(&m)).await.is_err() { break; }
+    }
+}
+
+async fn ferramenta(name: &str, a: &Value, c: Option<Arc<Client>>) -> Result<Value, String> {
+    // Só "local" nesta versão (spec §9): outros PCs entram com a autorização entre PCs.
+    if a["alvo"].as_str().is_some_and(|t| t != "local") { return Err("TARGET_UNKNOWN".into()); }
+    let sid = || a["sessao"].as_str().map(str::to_owned).ok_or("INVALID_MESSAGE".to_owned());
+    let req = |body: Value| {
+        let c = c.clone();
+        async move {
+            let c = c.ok_or("NOT_CONNECTED")?;
+            tokio::task::spawn_blocking(move || c.request(body)).await.map_err(|_| "IO_ERROR".to_owned())?
+        }
+    };
+    match name {
+        "listar_alvos" => Ok(json!([{"alvo":"local","nome":"Este PC"}])),
+        "listar_sessoes" => req(json!({"type":"session_list"})).await.map(|v| v["sessions"].clone()),
+        "ler_sessao" => crate::agent_read(&sid()?).ok_or("NOT_FOUND".into()),
+        _ => Err("UNKNOWN_TOOL".into()),
+    }
+}
+
+/// Ferramentas anunciadas no `tools/list`: (nome, descrição, argumentos obrigatórios além de `alvo`).
+const FERRAMENTAS: &[(&str, &str, &[&str])] = &[
+    ("listar_alvos", "Lista os PCs que o agente pode controlar (nesta versão, só \"local\").", &[]),
+    ("listar_sessoes", "Lista as sessões de terminal abertas no live-cmd do alvo.", &[]),
+    ("ler_sessao", "Lê a tela atual e o histórico recente (texto) de uma sessão.", &["sessao"]),
+];
+fn esquema(req: &[&str]) -> Value {
+    let mut props = json!({"alvo":{"type":"string","description":"PC alvo; padrão \"local\""}});
+    for k in req { props[*k] = json!({"type":"string"}); }
+    json!({"type":"object","properties":props,"required":req})
+}
+fn erro_texto(e: &str) -> String {
+    match e {
+        "CONTROL_OFF" => "controle desligado: ligue \"Aceitar agente\" nas configurações do app live-cmd".into(),
+        "NOT_RUNNING" => "o live-cmd não está aberto neste PC".into(),
+        _ => e.into(),
+    }
+}
+
+/// Uma linha JSON-RPC do MCP (stdio). `call`: ferramenta no daemon. `None`: notificação, sem resposta.
+pub fn mcp(linha: &str, call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>) -> Option<Value> {
+    let Ok(v) = serde_json::from_str::<Value>(linha) else {
+        return Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}));
+    };
+    let id = v.get("id")?.clone();
+    let r = match v["method"].as_str().unwrap_or("") {
+        "initialize" => Ok(json!({"protocolVersion": v["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+            "capabilities":{"tools":{}}, "serverInfo":{"name":"live-cmd","version":env!("CARGO_PKG_VERSION")}})),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": FERRAMENTAS.iter().map(|(n, d, r)| json!({"name":n,"description":d,"inputSchema":esquema(r)})).collect::<Vec<_>>()})),
+        "tools/call" => Ok(match call(v["params"]["name"].as_str().unwrap_or(""), &v["params"]["arguments"]) {
+            Ok(ok) => json!({"content":[{"type":"text","text":ok.to_string()}]}),
+            Err(e) => json!({"content":[{"type":"text","text":erro_texto(&e)}],"isError":true}),
+        }),
+        _ => Err(json!({"code":-32601,"message":"method not found"})),
+    };
+    Some(match r { Ok(x) => json!({"jsonrpc":"2.0","id":id,"result":x}), Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mcp_lista_ferramentas_e_traduz_erro() {
+        let mut nada = |_: &str, _: &Value| -> Result<Value, String> { Err("CONTROL_OFF".into()) };
+        assert!(mcp(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, &mut nada).is_none());
+        let l = mcp(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, &mut nada).unwrap();
+        assert!(l["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "ler_sessao"));
+        let r = mcp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"listar_sessoes","arguments":{}}}"#, &mut nada).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().starts_with("controle desligado"));
+        assert_eq!(mcp("{", &mut nada).unwrap()["error"]["code"], -32700);
+    }
     #[test]
     fn chave_desligada_por_padrao_e_expira_em_12h() {
         let dir = std::env::temp_dir().join(format!("live-cmd-agente-{}", std::process::id()));

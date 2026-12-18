@@ -279,6 +279,12 @@ impl Sessions {
     /// no desligamento o Windows mata os shells antes do app, e essas saídas não podem apagar o arquivo.
     /// Escreve direto no PTY (comando inicial do agente).
     pub fn type_in(&mut self, sid: &Sid, data: &[u8]) { if let Some(x) = self.s.get_mut(sid) { let _ = x.pty.write(data); } }
+    /// Últimos `n` bytes de saída da sessão (070: histórico para o agente).
+    pub fn tail(&self, sid: &Sid, n: usize) -> Option<Vec<u8>> {
+        let x = self.s.get(sid)?;
+        let n = x.ring.buf.len().min(n);
+        Some(x.ring.read(x.ring.end() - n as u64, n))
+    }
     pub fn saved(&self, tail: usize) -> Vec<(Sid, String, u16, u16, Vec<u8>)> {
         self.s.iter().filter(|(_, x)| !x.closed).map(|(sid, x)| {
             let n = x.ring.buf.len().min(tail);

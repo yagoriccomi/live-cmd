@@ -240,6 +240,17 @@ pub fn local_offset_min() -> i32 {
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 fn hub() -> MutexGuard<'static, Hub> { HUB.lock().unwrap_or_else(|e| e.into_inner()) }
+/// 070: tela atual e histórico (texto, sem ANSI) de uma sessão, para o agente.
+pub(crate) fn agent_read(sid: &str) -> Option<Value> {
+    let s = auth::uuid_bytes(sid)?;
+    let h = hub();
+    let tela = h.screens.get(&s)?.text();
+    let (cols, _) = h.s.size(&s)?;
+    // ponytail: histórico = até 500 linhas dos últimos 64 KiB do buffer; paginar se o agente precisar de mais.
+    let mut p = screen::Screen::new(cols, 500, false);
+    p.feed(&h.s.tail(&s, 64 * 1024)?);
+    Some(json!({"tela": tela, "historico": p.text()}))
+}
 /// DPAPI do usuário: só esta conta do Windows decifra a saída salva em `sessions.json`.
 fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
