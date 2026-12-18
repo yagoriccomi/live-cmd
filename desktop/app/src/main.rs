@@ -2,6 +2,7 @@
 //! Sobe só na bandeja; a janela (Parear | Aparelhos | Configurações) abre pelo menu.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod admin;
 mod agents;
 mod clip;
 mod daemon;
@@ -54,8 +55,12 @@ fn devices_text(n: usize) -> String {
 /// QR do URI como SVG em data URL, para um `<img>`. O URI só existe nos módulos do desenho.
 fn qr_data_url(uri: &str) -> Result<String, String> {
     // Sem o app, a câmera abre o release do APK; o leitor do app usa o que vem depois do `#`.
-    let wrapped = format!("https://github.com/yagoriccomi/live-cmd/releases/latest#{uri}");
-    let code = qrcode::QrCode::new(wrapped.as_bytes()).map_err(|_| "QR")?;
+    qr_svg_data_url(&format!("https://github.com/yagoriccomi/live-cmd/releases/latest#{uri}"))
+}
+
+/// QR do texto tal como veio (o do autenticador precisa do `otpauth://` cru).
+pub(crate) fn qr_svg_data_url(text: &str) -> Result<String, String> {
+    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|_| "QR")?;
     let w = code.width();
     let q = 4;
     let mut d = String::new();
@@ -509,6 +514,8 @@ fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
 }
 
 fn main() {
+    // 071: processo elevado do "Perdi o celular"; nada de janela.
+    if std::env::args().any(|a| a == "--totp-reset") { std::process::exit(admin::reset_mode()); }
     // E2E (app/e2e): `LIVE_CMD_INSTANCE` isola o pipe do daemon, dispensa a instância única e abre o terminal.
     let e2e = std::env::var_os("LIVE_CMD_INSTANCE").is_some();
     let mut b = tauri::Builder::default();
@@ -526,7 +533,8 @@ fn main() {
             agents::agent_list, agents::agent_resume, agents::agent_remove, agents::agent_default_get, agents::agent_default_set, agents::agent_args, agents::agent_icon_get, agents::agent_icon_set,
             xfer::xfer_list, xfer::xfer_mkdir, xfer::get_xfer_tiers, xfer::set_xfer_tiers, xfer::xfer_upload, xfer::xfer_download, xfer::xfer_cancel, xopen::xfer_open_remote, xopen::xfer_open_cleanup, xhist::xfer_history, xhist::xfer_last_dir, xhist::xfer_set_dir, xhist::xfer_open, xhist::xfer_window,
             ssh::ssh_list, ssh::ssh_save, ssh::ssh_import, ssh::ssh_remove, ssh::ssh_probe, ssh::ssh_connect, ssh::ssh_sessions, ssh::ssh_reconnect, ssh::ssh_git, ssh::ssh_stats,
-            hist::hist_meta, hist::hist_list, hist::hist_clear, hist::hist_sessions, sys::sys_stats, get_appearance, set_appearance, daemon_stale, daemon_restart])
+            hist::hist_meta, hist::hist_list, hist::hist_clear, hist::hist_sessions, sys::sys_stats, get_appearance, set_appearance, daemon_stale, daemon_restart,
+            admin::term_admin_unlock, admin::term_admin_status, admin::totp_status, admin::totp_begin, admin::totp_confirm, admin::totp_reset, admin::uac_silent])
         .setup(move |a| {
             let dir = settings::data_dir()?;
             let s = settings::load(&dir)?;
@@ -536,6 +544,8 @@ fn main() {
             let ep = ipc::Endpoint::user()?;
             if let Err(e) = daemon::ensure(&ep) { live_cmd_echo::hlog(&format!("app: daemon indisponível ({e})")); }
             let svc = ServiceClient::new(ep);
+            // 071: reiniciar o app fecha os terminais de administrador e invalida a autorização. Falha não impede subir.
+            if let Err(e) = svc.rpc("admin_reset", json!({})) { live_cmd_echo::hlog(&format!("app: admin_reset falhou ({e})")); }
             // Celular mudou a aparência ou um agente passou a esperar confirmação: as janelas desktop recebem o evento.
             let h = a.handle().clone();
             svc.watch(move |ev: &str, v: Value| {
@@ -544,6 +554,7 @@ fn main() {
             });
             a.manage(App { svc, data_dir: dir, settings: Mutex::new(s), link: Mutex::new(None) });
             a.manage(term::Term::default());
+            a.manage(admin::Totp::default());
             a.manage(history);
             term::start(a.handle());
             tray(a.handle())?;
