@@ -248,7 +248,7 @@
     window.refresh?.(LOCAL);
     return message;
   });
-  $("ag-prof-body").addEventListener("change", saveAgents);
+  $("ag-prof-body")?.addEventListener("change", saveAgents);
   window.loadAgentSettings = loadAgCfg;
   setTimeout(loadAgCfg); // AGENT_NAME é declarado mais abaixo no arquivo
 

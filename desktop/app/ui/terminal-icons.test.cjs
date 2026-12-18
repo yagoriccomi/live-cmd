@@ -27,7 +27,8 @@ const el = (_, className, textContent) => ({
     this.children.push(...nodes); this.firstChild = this.children[0];
   },
 });
-const agentsCode = fs.readFileSync(path.join(__dirname, 'agents.js'), 'utf8').split('// Formulário "Novo agente"')[0];
+const agentsCode = fs.readFileSync(path.join(__dirname, 'autosave.js'), 'utf8')
+  + fs.readFileSync(path.join(__dirname, 'agents.js'), 'utf8').split('// Formulário "Novo agente"')[0];
 const elements = new Map();
 const $ = id => {
   if (id.startsWith('ag-prof-')) return null;
