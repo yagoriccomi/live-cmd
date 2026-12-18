@@ -1,0 +1,27 @@
+# 071 — Terminal como administrador, separado dos comuns
+**Status:** Aberto
+**Tipo:** task
+**Origem:** Pedido do usuário (voz, 2026-12-18). Decisões em [`answers/2026_12_18 gerenciador-terminais-remoto 038.md`](../answers/2026_12_18%20gerenciador-terminais-remoto%20038.md), itens 11 e 12.
+**Relacionado:** [069 — Pesquisa: controle externo do app ativo](069-pesquisa-controle-externo-app-ativo.md), [070 — Implementar o controle externo](070-implementar-controle-externo-app-ativo.md).
+
+## Situação atual
+O app não tem código para elevar terminal (não há `runas`, manifesto `requireAdministrator` nem checagem de elevação em `desktop/`). Não há como abrir um terminal de administrador pelo app.
+
+## Escopo
+- Terminal comum nunca roda como administrador, mesmo que o app ou o daemon tenham sido abertos elevados.
+- O usuário pode abrir, por terminal, um terminal de administrador. É uma escolha explícita e fica marcada de forma visível no card e na aba.
+- Abrir ou usar terminal de administrador exige a autorização do celular, com biometria:
+  - no próprio PC, válida por 12 h;
+  - em outro PC, válida por 4 h (em outro PC qualquer comando já exige essa autorização, pelo 069).
+- Vencida a autorização, o terminal de administrador para de aceitar entrada até nova biometria.
+- Vale para o usuário no app e para um agente pelo conector MCP do 070.
+
+## Critérios de aceite
+- Prova de que um terminal comum aberto por um app elevado roda sem elevação (por exemplo, `net session` falha nele).
+- Prova de que o terminal de administrador só abre com a autorização válida e recusa entrada depois que ela vence.
+- O marcador de administrador aparece no card e na aba sem depender só de cor.
+- Teste no app real, em instância isolada.
+
+## Perguntas para a spec
+- Como o daemon cria um processo elevado sem rodar inteiro elevado (serviço separado, tarefa agendada, `ShellExecute` com `runas` e o aviso do UAC do Windows).
+- Como o terminal de administrador sobrevive a reinício do app, se é que deve sobreviver.
