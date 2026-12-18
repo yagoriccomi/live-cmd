@@ -27,16 +27,10 @@ async function drag(h, screenId, up) {
 
 async function check(h, t, screenId, up, what) {
   await h.js(`document.getElementById("banner-t").textContent = ""`);
-  await h.js(`invoke("clip_copy", { text: "vazio" })`);
+  await h.js(`return invoke("clip_copy", { text: "vazio" })`);
   if (!up) { // começa do topo do histórico para arrastar para baixo
-    // a rolagem ao topo às vezes volta a 0 logo após o check anterior (1 em ~6, causa não isolada): confirma que ficou
-    for (let i = 0; ; i++) {
-      await h.js(`document.getElementById(arguments[0]).focus(); invoke("term_scroll", { conn: arguments[1].conn, sessionId: arguments[1].sid, lines: 400 })`, screenId, t);
-      await h.until(`return (screens[arguments[0]]?.off || 0) > 100`, 5000, t.key);
-      await new Promise((r) => setTimeout(r, 400));
-      if ((await h.js(`return screens[arguments[0]]?.off || 0`, t.key)) > 100) break;
-      if (i === 4) throw new Error(`${what}: rolagem ao topo não se manteve`);
-    }
+    await h.js(`document.getElementById(arguments[0]).focus(); return invoke("term_scroll", { conn: arguments[1].conn, sessionId: arguments[1].sid, lines: 400 })`, screenId, t);
+    await h.until(`return (screens[arguments[0]]?.off || 0) > 100`, 5000, t.key);
   }
   const off0 = await h.js(`return screens[arguments[0]]?.off || 0`, t.key);
   await drag(h, screenId, up);
@@ -48,7 +42,8 @@ async function check(h, t, screenId, up, what) {
   if (lines.length < 10 || nums.some(isNaN)) throw new Error(`${what}: clipboard inesperado: ${JSON.stringify(lines.slice(0, 3))}…${JSON.stringify(lines.slice(-3))} (${lines.length})`);
   const full = await h.js(`return new Promise((d) => invoke("term_lines", { conn: arguments[0].conn, sessionId: arguments[0].sid, hi: 400, lo: 0 }).then((x) => d(/^L260\s*$/m.test(x))))`, t);
   for (let i = 1; i < nums.length; i++) if (nums[i] !== nums[i - 1] + 1) throw new Error(`L260 no buffer do host: ${full}; ` + `${what}: buraco/salto entre ${nums[i - 1]} e ${nums[i]}; vizinhas: ${JSON.stringify(lines.slice(Math.max(0, i - 2), i + 2))}; total ${lines.length}, L${nums[0]}..L${nums.at(-1)}`);
-  await h.js(`invoke("term_scroll", { conn: arguments[0].conn, sessionId: arguments[0].sid, lines: -9999 })`, t);
+  // Aguardado: cada invoke é uma requisição própria, e um -9999 atrasado zerava a rolagem do check seguinte.
+  await h.js(`return invoke("term_scroll", { conn: arguments[0].conn, sessionId: arguments[0].sid, lines: -9999 })`, t);
   return `${what}: ${lines.length} linhas L${nums[0]}..L${nums.at(-1)}`;
 }
 
