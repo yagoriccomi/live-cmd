@@ -627,6 +627,8 @@ async function refresh(conn) {
     conns[conn].sessionsLoaded = true;
   } catch { if (conns[conn]) { conns[conn].sessions = []; conns[conn].sessionsLoaded = false; } }
   renderSidebar();
+  // 071: o marcador "Admin" da aba vem do `admin` da lista, que pode chegar depois de a aba abrir.
+  if (conns[conn]?.sessions?.some((s) => s.admin)) renderTabs();
   // Ordem/grupos chegam depois: host lento não segura a lista de sessões.
   // `layoutOf` já cria um vazio no primeiro desenho: a marca de "buscado" é separada (senão a ordem salva nunca vinha).
   // Falha (daemon ainda subindo após reiniciar) não marca: senão badges/ordem somem até reabrir o app.
