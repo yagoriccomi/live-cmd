@@ -13,3 +13,18 @@ Alvos a cobrir, pela ordem que o 069 definir: PC ativo, servidores SSH, peers P2
 - Fica a definir pelo 069. Mínimo já decidido: nada funciona sem o usuário ligar o controle; o usuário vê quando um agente está conectado e corta a conexão com um clique; toda ação do agente fica registrada.
 - Cada fatia tem prova no app real, na instância isolada do e2e, e uma prova de que o controle desligado recusa o agente.
 - O app e o daemon do usuário não mudam de comportamento quando o controle está desligado.
+
+## Fatias (spec do 069)
+Desenho em [`docs/planos/SPEC-controle-externo-app-ativo.md`](../docs/planos/SPEC-controle-externo-app-ativo.md), seção 9. Cada fatia prova no e2e isolado e prova que o controle desligado recusa o agente.
+
+1. Pipe aceita agente e chave "aceitar agente". Teste: recusa com chave desligada; app não muda.
+2. Conector MCP de leitura (alvos, sessões, tela). Teste: cliente MCP de teste lê sessão criada pelo app.
+3. Escrita local e confirmação de ação destrutiva. Teste: escrita chega ao terminal; fechar sem "Permitir" é recusado.
+4. Registro de ações e indicador com "Cortar". Teste: toda ação no arquivo; "Cortar" derruba o conector.
+5. Chats com estado do 067 e trava de coordenador (depende do 067). Teste: envio recusado fora de "aguardando resposta"; segundo agente recusado.
+6. Segredo TOTP e autorização local de 4 h (para o 071). Teste: vetores RFC 6238; código reusado e reinício recusam.
+7. Repasse a PC pareado com autorização de 2 h. Teste: dois daemons isolados; código de outro PC e pedido além do permitido recusados.
+8. Época por versão e invalidação na atualização. Teste: versão nova num daemon apaga as autorizações do par.
+9. SSH pelo alvo. Teste: sessão SSH aberta pelo agente aparece no app.
+
+Perguntas abertas: `questions/2026_12_18 069 *.md`.
