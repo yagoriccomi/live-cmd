@@ -149,10 +149,7 @@ fn lancar(nome: &str, pid: u32) -> Result<Lancado, String> {
 
 /// Testes: o "UAC" roda o ajudante numa thread deste processo (pid = o do teste); pipes e protocolo são os de verdade.
 #[cfg(test)]
-pub(crate) static LANCADOS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
 fn lancar(nome: &str, pid: u32) -> Result<Lancado, String> {
-    LANCADOS.fetch_add(1, Relaxed);
     let nome = nome.to_owned();
     let t = std::thread::spawn(move || ajudante(&nome, pid));
     Ok(Lancado { pid, vivo: Box::new(move || !t.is_finished()) })

@@ -226,7 +226,9 @@ struct Hub { s: session::Sessions, screens: HashMap<Sid, screen::Screen>, /// Te
     /// "Reconectar ao cair": tentativas seguidas e início da conexão atual de cada sessão SSH.
     retry: HashMap<Sid, (u32, u64)>,
     /// Saída de restauração (SSH adormecido): não dispara a reconexão automática.
-    quiet_exit: bool }
+    quiet_exit: bool,
+    /// 071: autorização e sessões do terminal de administrador.
+    admin: admin::Admin }
 /// Reconexão automática: até 6 tentativas seguidas, esperando 2, 4, 8, 16, 30 e 30 s. Conexão que durou 60 s zera a conta.
 const RETRY_MAX: u32 = 6;
 fn retry_delay_ms(n: u32) -> u64 { (2u64 << n.min(4)).min(30) * 1000 }
@@ -257,7 +259,7 @@ pub(crate) fn agent_read(sid: &str) -> Option<Value> {
 pub(crate) fn agent_type(sid: &str, data: &[u8]) -> bool {
     let Some(s) = auth::uuid_bytes(sid) else { return false };
     let mut h = hub();
-    if h.s.size(&s).is_none() { return false; }
+    if h.s.size(&s).is_none() || !h.admin.entrada(&s, now_ms() / 1000) { return false; }
     h.s.type_in(&s, data);
     true
 }
@@ -280,6 +282,16 @@ fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
         Some(v)
     }
 }
+fn admin_error(e: admin::Erro) -> auth::Error {
+    use totp::Recusa::*;
+    match e {
+        admin::Erro::SemSegundoFator => auth::Error::TotpNotSet,
+        admin::Erro::Codigo(Invalido) => auth::Error::CodeInvalid,
+        admin::Erro::Codigo(Reusado) => auth::Error::CodeReused,
+        admin::Erro::Codigo(Bloqueado) => auth::Error::CodeBlocked,
+        admin::Erro::Uac(c) => auth::Error::from_code(&c).unwrap_or(auth::Error::IoError),
+    }
+}
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 impl Hub {
     /// Abre o PTY do perfil e registra a sessão (`sid` dado = restauração do disco).
@@ -298,6 +310,36 @@ impl Hub {
         let sid = self.open_with(sid, SSH_PROFILE, p, cwd, label, cols, rows, now)?;
         self.ssh.insert(sid, ssh);
         Ok(sid)
+    }
+    /// 071: terminal de administrador. Só conexão local; o UAC só roda com autorização válida (código TOTP).
+    /// Não segura o lock esperando o UAC: a sessão nasce pendente e o ajudante liga depois ([`adminpty::AdminPty`]).
+    #[allow(clippy::too_many_arguments)]
+    fn open_admin(&mut self, conn: ConnId, profile_id: &str, code: Option<&str>, cwd: Option<PathBuf>, label: Option<String>, cols: u16, rows: u16, now: u64) -> std::result::Result<Sid, auth::Error> {
+        if self.peers.contains_key(&conn) { return Err(auth::Error::Unauthorized); }
+        let p = self.profiles.iter().find(|p| p.0 == profile_id).ok_or(auth::Error::NotFound)?.1.clone();
+        let seg = self.segredo()?;
+        let mut a = std::mem::take(&mut self.admin);
+        let r = a.abrir(seg.as_ref(), code, now / 1000, || {
+            let cell = Arc::new(OnceLock::new());
+            let c = cell.clone();
+            let pty = adminpty::AdminPty::spawn(&p.command, cwd.as_deref(), cols, rows, move |ev| { let mut h = hub(); if let Some(sid) = c.get() { h.pty(*sid, ev) } });
+            let sid = self.register(None, Box::new(pty), profile_id, p.osc, cwd, label, cols, rows, now).map_err(|e| e.code().to_string())?;
+            let _ = cell.set(sid);
+            Ok(sid)
+        });
+        self.admin = a;
+        r.map_err(admin_error)
+    }
+    /// Segredo TOTP do PC (pasta de dados = pai do `sessions.json`); `None`: recurso não ligado.
+    fn segredo(&self) -> std::result::Result<Option<totp::Segredo>, auth::Error> {
+        let Some(dir) = self.store.as_deref().and_then(Path::parent) else { return Ok(None) };
+        totp::Segredo::carregar(dir).map_err(|_| auth::Error::IoError)
+    }
+    /// RPC `admin_reset` (app iniciou): fecha os terminais de administrador e esquece a autorização.
+    fn admin_reset(&mut self) {
+        let sids = self.admin.reinicio();
+        for sid in &sids { let _ = self.s.close(*sid); }
+        self.forget(&sids);
     }
     #[allow(clippy::too_many_arguments)]
     fn open_with(&mut self, sid: Option<Sid>, profile_id: &str, p: Profile, cwd: Option<PathBuf>, label: Option<String>, cols: u16, rows: u16, now: u64) -> std::result::Result<Sid, auth::Error> {
@@ -355,7 +397,8 @@ impl Hub {
     fn snapshot(&mut self) -> Option<(PathBuf, Job)> {
         let path = self.store.clone().filter(|_| self.dirty)?;
         self.dirty = false;
-        let list: Vec<(Saved, Vec<u8>)> = self.s.saved(SAVED_TAIL).into_iter().filter_map(|(sid, label, cols, rows, tail)| Some((Saved {
+        // 071: terminal de administrador não é restaurado.
+        let list: Vec<(Saved, Vec<u8>)> = self.s.saved(SAVED_TAIL).into_iter().filter(|x| !self.admin.e_admin(&x.0)).filter_map(|(sid, label, cols, rows, tail)| Some((Saved {
             id: proto::uuid_str(&sid), profile: self.prof.get(&sid)?.clone(), label, cwd: self.cwds.get(&sid).cloned(), cols, rows, tail: String::new(),
             agent: self.ai.get(&sid).map(|a| a.0.clone()), args: self.ai.get(&sid).map(|a| a.1.clone()).unwrap_or_default(),
             ssh: self.ssh.get(&sid).cloned(), created: self.s.created(&sid).unwrap_or(0),
@@ -451,6 +494,13 @@ impl Hub {
     /// Frame `01` de qualquer cliente (remoto ou o terminal local): escreve no PTY e, se a entrada é nova
     /// (não é reenvio do mesmo `seq`), passa pelo histórico. Ponto único: nada é gravado duas vezes.
     fn input(&mut self, conn: ConnId, sid: Sid, seq: u64, data: &[u8], now: u64) -> std::result::Result<Option<Value>, auth::Error> {
+        // 071: terminal de administrador só aceita entrada local e com autorização válida (decisão 044 item 3).
+        // Recusada: consome o `seq` sem escrever nem gravar histórico e avisa a conexão local.
+        if self.admin.e_admin(&sid) && (self.peers.contains_key(&conn) || !self.admin.entrada(&sid, now / 1000)) {
+            let r = self.s.input(conn, sid, seq, b"", now)?;
+            if !self.peers.contains_key(&conn) { self.deliver([(conn, Out::Ctl(json!({"type":"admin_locked","session_id":proto::uuid_str(&sid)})))]); }
+            return Ok(r);
+        }
         let fresh = self.s.fresh(conn, &sid, seq);
         let r = self.s.input(conn, sid, seq, data, now)?;
         if fresh { self.capture(&sid, data); }
@@ -535,9 +585,13 @@ impl Hub {
     }
     fn request(&mut self, conn: ConnId, pk: Pk, req: Req, now: u64) -> std::result::Result<Value, auth::Error> {
         Ok(match req {
-            Req::Create { profile_id, cols, rows, label, cwd, agent, args, resume_id, ssh } => {
+            Req::Create { profile_id, cols, rows, label, cwd, agent, args, resume_id, ssh, admin, code } => {
                 let cwd = cwd.map(PathBuf::from);
                 if cwd.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) { return Err(auth::Error::NotFound); }
+                if admin {
+                    let sid = self.open_admin(conn, &profile_id, code.as_deref(), cwd, label, cols, rows, now)?;
+                    return Ok(json!({"type":"session_create_ok","session_id":proto::uuid_str(&sid)}));
+                }
                 if let Some(ref a) = agent && !self.agent_known(a) {
                     return Err(auth::Error::InvalidMessage);
                 }
@@ -558,6 +612,10 @@ impl Hub {
                     let ssh = sid.and_then(|s| self.ssh.get(&s));
                     if let Some(t) = ssh { x["ssh"] = json!({"user": t.user, "host": t.host, "port": t.port}); }
                     if let Some((agent, _)) = sid.and_then(|s| self.ai.get(&s)) { x["agent"] = agent.clone().into(); }
+                    if sid.is_some_and(|s| self.admin.e_admin(&s)) {
+                        let until = self.admin.ate(now / 1000);
+                        x["admin"] = json!({"locked": until.is_none(), "until": until});
+                    }
                     if let Some(d) = sid.and_then(|s| self.cwds.get(&s)) {
                         x["cwd"] = d.to_string_lossy().into_owned().into();
                         if ssh.is_none() && let Some(g) = git_cached(d) { x["git"] = g; }
@@ -593,6 +651,12 @@ impl Hub {
                 self.extra(r, now)?
             }
             Req::Dirs(path) => json!({"type":"dir_list_ok","dirs":list_dirs(&path)}),
+            Req::AdminUnlock(_) | Req::AdminStatus if self.peers.contains_key(&conn) => return Err(auth::Error::Unauthorized),
+            Req::AdminUnlock(code) => {
+                let seg = self.segredo()?;
+                json!({"type":"admin_unlock_ok","until": self.admin.autorizar(seg.as_ref(), &code, now / 1000).map_err(admin_error)?})
+            }
+            Req::AdminStatus => json!({"type":"admin_status_ok","configured": self.segredo()?.is_some(),"until": self.admin.ate(now / 1000)}),
             Req::Stats => { let mut v = stats::sys_stats(); v["type"] = "sys_stats_ok".into(); v }
             // Ao lado de `sessions.json`; sem disco (testes) não guarda.
             Req::LayoutGet => {
@@ -1611,6 +1675,8 @@ fn manual_answer(host: Arc<Host>, room: &str, stop: tokio::sync::watch::Receiver
     Ok(code_encode(&json!({"v":1,"t":"answer","sdp":m["payload"]["sdp"],"pk":B64.encode(pk)})))
 }
 impl Service {
+    /// 071: o app iniciou; fecha os terminais de administrador e pede código de novo.
+    pub fn admin_reset(&self) { hub().admin_reset(); }
     /// Como [`Service::pair`], com o `server` do QR explícito (`host[:porta]`, C2 §1).
     pub fn pair_with(&self, server: &str) -> std::result::Result<String, String> {
         let otk = self.0.host.issue_otk(Instant::now()).map_err(|e| e.code())?;
@@ -1819,7 +1885,7 @@ TURN_TTL_S=21600
     fn create_resume_keeps_id() {
         let mut h = Hub { profiles: vec![("test-cmd".to_string(), Profile { label: "cmd".into(), command: "cmd.exe".into(), osc: false })], ..Default::default() };
         let id = [0x5au8; 16];
-        let req = || Req::Create { profile_id: "test-cmd".into(), cols: 80, rows: 24, label: Some("app · claude".into()), cwd: None, agent: Some("claude".into()), args: None, resume_id: Some(id), ssh: None };
+        let req = || Req::Create { profile_id: "test-cmd".into(), cols: 80, rows: 24, label: Some("app · claude".into()), cwd: None, agent: Some("claude".into()), args: None, resume_id: Some(id), ssh: None, admin: false, code: None };
         let v = h.request(1, [0; 32], req(), now_ms()).unwrap();
         assert_eq!(v["session_id"], proto::uuid_str(&id));
         assert_eq!(h.ai.get(&id).map(|a| a.0.as_str()), Some("claude"));
@@ -3204,5 +3270,98 @@ mod dpapi_tests {
         assert!(!c.windows(5).any(|w| w == b"senha"));
         assert_eq!(super::dpapi(&c, false).unwrap(), b"senha 123");
         assert!(super::dpapi(b"texto puro antigo", false).is_none());
+    }
+}
+
+/// Ticket 071: terminal de administrador no hub (o "UAC" de teste roda o ajudante numa thread, ver `adminpty`).
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+    use auth::Error::*;
+
+    const LOCAL: ConnId = 1;
+    const REMOTO: ConnId = 7;
+    /// Hub com pasta de dados própria; `com_segredo`: grava `totp.bin` (DPAPI do usuário).
+    fn hub_admin(nome: &str, com_segredo: bool) -> (Hub, PathBuf, [u8; 20]) {
+        let dir = std::env::temp_dir().join(format!("live-cmd-071-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = [0x42u8; 20];
+        if com_segredo { totp::Segredo::de_bytes(b).salvar(&dir).unwrap(); }
+        let mut h = Hub { profiles: vec![("test-cmd".into(), Profile { label: "cmd".into(), command: "cmd.exe".into(), osc: false })], store: Some(dir.join("sessions.json")), ..Default::default() };
+        h.peers.insert(REMOTO, [7; 32]);
+        (h, dir, b)
+    }
+    fn cod(b: &[u8; 20], t_ms: u64) -> String { format!("{:06}", totp::codigo(b, t_ms / 1000)) }
+    fn criar(h: &mut Hub, conn: ConnId, code: Option<String>, now: u64) -> std::result::Result<Sid, auth::Error> {
+        let v = h.request(conn, [0; 32], Req::Create { profile_id: "test-cmd".into(), cols: 80, rows: 24, label: None, cwd: None, agent: None, args: None, resume_id: None, ssh: None, admin: true, code }, now)?;
+        Ok(auth::uuid_bytes(v["session_id"].as_str().unwrap()).unwrap())
+    }
+    fn admin_info(h: &mut Hub, sid: &Sid, now: u64) -> Value {
+        let v = h.request(LOCAL, [0; 32], Req::List { info: true }, now).unwrap();
+        v["sessions"].as_array().unwrap().iter().find(|x| x["session_id"] == proto::uuid_str(sid)).unwrap()["admin"].clone()
+    }
+
+    #[test]
+    fn sem_segredo_ou_sem_codigo_recusa_sem_abrir() {
+        let (mut h, dir, _) = hub_admin("recusa", false);
+        let t = now_ms();
+        assert_eq!(criar(&mut h, LOCAL, Some("123456".into()), t), Err(TotpNotSet));
+        assert_eq!(h.request(LOCAL, [0; 32], Req::AdminStatus, t).unwrap(), json!({"type":"admin_status_ok","configured":false,"until":null}));
+        let (mut h, dir2, _) = hub_admin("recusa2", true);
+        assert_eq!(criar(&mut h, LOCAL, None, t), Err(CodeInvalid));
+        assert_eq!(criar(&mut h, REMOTO, None, t), Err(Unauthorized), "conexão remota");
+        assert!(h.s.list().is_empty(), "nenhuma sessão criada (o lançador não rodou)");
+        for d in [dir, dir2] { let _ = std::fs::remove_dir_all(d); }
+    }
+
+    #[test]
+    fn entrada_vence_com_o_prazo_e_volta_com_unlock() {
+        let (mut h, dir, b) = hub_admin("prazo", true);
+        let t = now_ms();
+        let sid = criar(&mut h, LOCAL, Some(cod(&b, t)), t).unwrap();
+        assert_eq!(h.request(LOCAL, [0; 32], Req::AdminUnlock(cod(&b, t)), t), Err(CodeReused));
+        h.request(LOCAL, [0; 32], Req::Attach { session_id: sid, from_offset: None, size: None }, t).unwrap();
+        assert!(h.input(LOCAL, sid, 1, b"x", t).unwrap().is_some());
+        assert_eq!(admin_info(&mut h, &sid, t)["locked"], false);
+        assert!(h.snapshot().is_some_and(|(_, (_, l))| l.is_empty()), "admin fora do sessions.json");
+        let depois = t + totp::PRAZO_ADMIN * 1000;
+        assert_eq!(admin_info(&mut h, &sid, depois), json!({"locked": true, "until": null}));
+        // Vencida: consome o seq com dados vazios (o próximo seq segue válido).
+        assert!(h.input(LOCAL, sid, 2, b"y", depois).unwrap().is_some());
+        let novo = cod(&b, depois);
+        let v = h.request(LOCAL, [0; 32], Req::AdminUnlock(novo), depois).unwrap();
+        assert_eq!(v["until"], depois / 1000 + totp::PRAZO_ADMIN);
+        assert!(h.admin.entrada(&sid, depois / 1000));
+        assert!(h.input(LOCAL, sid, 3, b"z", depois).unwrap().is_some());
+        h.admin_reset();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn entrada_remota_recusada() {
+        let (mut h, dir, b) = hub_admin("remoto", true);
+        let t = now_ms();
+        let sid = criar(&mut h, LOCAL, Some(cod(&b, t)), t).unwrap();
+        h.request(REMOTO, [7; 32], Req::Attach { session_id: sid, from_offset: None, size: None }, t).unwrap();
+        let fresh = h.s.fresh(REMOTO, &sid, 1);
+        assert!(fresh && h.input(REMOTO, sid, 1, b"dir\r", t).unwrap().is_some());
+        assert!(!h.s.fresh(REMOTO, &sid, 1), "seq consumido");
+        assert_eq!(h.request(REMOTO, [7; 32], Req::AdminStatus, t), Err(Unauthorized));
+        h.admin_reset();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reset_fecha_e_pede_codigo_de_novo() {
+        let (mut h, dir, b) = hub_admin("reset", true);
+        let t = now_ms();
+        let sid = criar(&mut h, LOCAL, Some(cod(&b, t)), t).unwrap();
+        assert!(h.admin.e_admin(&sid));
+        h.admin_reset();
+        assert!(!h.admin.e_admin(&sid));
+        assert_eq!(h.request(LOCAL, [0; 32], Req::AdminStatus, t).unwrap()["until"], Value::Null);
+        assert_eq!(criar(&mut h, LOCAL, None, t), Err(CodeInvalid), "autorização esquecida");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -356,6 +356,7 @@ impl Daemon for ServiceDaemon {
             "pair" => json!(match a["server"].as_str() { Some(srv) => s.pair_with(srv)?, None => s.pair()? }),
             "cancel_pair" => { s.cancel_pair(); Value::Null }
             "devices" => json!(s.devices()),
+            "admin_reset" => { s.admin_reset(); Value::Null }
             "revoke" => { s.revoke(serde_json::from_value(a["client_pk"].clone()).map_err(|_| "INVALID_MESSAGE")?)?; Value::Null }
             _ => return Err("INVALID_MESSAGE".into()),
         })

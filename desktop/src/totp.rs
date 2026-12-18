@@ -117,6 +117,7 @@ impl Autorizacao {
     pub fn conceder(&mut self, agora: u64, prazo: u64) { self.ate = Some(agora + prazo); }
     pub fn valida(&self, agora: u64) -> bool { self.ate.is_some_and(|a| agora < a) }
     pub fn revogar(&mut self) { self.ate = None; }
+    pub fn ate(&self, agora: u64) -> Option<u64> { self.ate.filter(|_| self.valida(agora)) }
 }
 
 #[cfg(test)]
