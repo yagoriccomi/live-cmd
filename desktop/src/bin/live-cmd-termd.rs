@@ -2,6 +2,7 @@
 //! segue rodando quando o app fecha ou atualiza. O app fala com ele pelo named pipe (`live_cmd_echo::ipc`).
 //!
 //! `live-cmd-termd` sobe o daemon (sai calado se outro já tem o pipe deste usuário).
+//! `live-cmd-termd --admin-pty <nome> <pid>` é o ajudante elevado do terminal de administrador (`adminpty`).
 //! `live-cmd-termd --shutdown` encerra o daemon em execução (usado pelo desinstalador).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -11,6 +12,13 @@ use live_cmd_echo::appdata::{AppProvider, settings};
 use live_cmd_echo::{Config, Service, extras, hlog, ipc, room_id};
 
 fn main() {
+    // Ticket 071: ajudante elevado (aberto pelo UAC); não toca no pipe nem nos dados do daemon.
+    let a: Vec<String> = std::env::args().collect();
+    if a.get(1).map(String::as_str) == Some("--admin-pty") {
+        let ok = a.len() == 4 && a[2].len() == 32 && a[2].bytes().all(|b| b.is_ascii_hexdigit());
+        let pid = a.get(3).and_then(|p| p.parse::<u32>().ok());
+        std::process::exit(match (ok, pid) { (true, Some(p)) => live_cmd_echo::adminpty::ajudante(&a[2], p), _ => 2 });
+    }
     let ep = match ipc::Endpoint::user() {
         Ok(e) => e,
         Err(e) => { hlog(&format!("termd: sem endpoint ({e})")); std::process::exit(1) }

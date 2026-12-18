@@ -17,6 +17,7 @@ pub mod stats;
 pub mod ssh;
 pub mod totp;
 pub mod admin;
+pub mod adminpty;
 pub use client::{Client, ClientEvent, Prog, RemotePin, parse_pair_link, migration_supported, NO_MIGRATION};
 pub use screen::cursor_line;
 pub use proto::{AGENTS, valid_args};

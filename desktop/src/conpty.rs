@@ -60,7 +60,14 @@ fn normal_token() -> Option<OwnedHandle> {
 
 impl ConPty {
     /// `on` roda na thread de leitura: toda a saída, na ordem, e por fim `Exit` (após o EOF).
-    pub fn spawn(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, mut on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
+    pub fn spawn(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
+        Self::spawn_as(cmd, cwd, cols, rows, false, on)
+    }
+    /// Ticket 071: só o ajudante elevado (`--admin-pty`) usa. Mantém a elevação do processo atual no filho.
+    pub fn spawn_elevado(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
+        Self::spawn_as(cmd, cwd, cols, rows, true, on)
+    }
+    fn spawn_as(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, elevado: bool, mut on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
         unsafe {
             // Se o host herdou "Ctrl+C ignorado" (ex.: criado com CREATE_NEW_PROCESS_GROUP), o filho herdaria e o 0x03 não interromperia nada.
             let _ = SetConsoleCtrlHandler(None, false);
@@ -88,7 +95,7 @@ impl ConPty {
                 .and_then(|_| {
                     let (cmd, dir) = (Some(PWSTR(cmd.as_mut_ptr())), dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())));
                     // Ticket 071: app elevado não passa a elevação ao terminal comum (token de usuário comum, Safer).
-                    match normal_token() {
+                    match if elevado { None } else { normal_token() } {
                         Some(t) => CreateProcessAsUserW(Some(raw(&t)), PCWSTR::null(), cmd, None, None, false, FLAGS, None, dir, &si.StartupInfo, &mut pi),
                         None => CreateProcessW(PCWSTR::null(), cmd, None, None, false, FLAGS, None, dir, &si.StartupInfo, &mut pi),
                     }
