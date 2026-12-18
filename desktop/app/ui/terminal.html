@@ -14,6 +14,7 @@
 <script src="agents.js" defer></script>
 <script src="ssh.js" defer></script>
 <script src="historico.js" defer></script>
+<script src="agente.js" defer></script>
 <script src="aurora.js" defer></script>
 <script src="app.js" type="module"></script>
 <script src="aparencia.js" defer></script>
@@ -464,6 +465,14 @@
     <p class="small">Os arquivos vão para <code>archives</code> dentro dela. <span id="pick-p" class="mono"></span></p>
     <ul id="pick-l" class="tree-list" style="max-height:50vh;overflow:auto;list-style:none;padding:0"></ul>
     <div class="actions"><button type="button" id="pick-cancel">Cancelar</button><button type="button" id="pick-ok">Usar esta pasta</button></div>
+  </dialog>
+</div>
+<div class="dialog-scrim" id="agc-scrim" hidden>
+  <dialog open aria-modal="true" aria-labelledby="agc-t" aria-describedby="agc-d" id="agc">
+    <h3 id="agc-t">Agente quer fechar um terminal</h3>
+    <p id="agc-d"></p>
+    <p class="small muted">Sem resposta em 2 minutos, o pedido é recusado.</p>
+    <div class="actions"><button type="button" id="agc-no">Recusar</button><button type="button" class="btn-danger" id="agc-ok">Permitir</button></div>
   </dialog>
 </div>
 <div class="dialog-scrim" id="ask-scrim" hidden>

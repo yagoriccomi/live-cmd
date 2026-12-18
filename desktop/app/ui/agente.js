@@ -1,0 +1,28 @@
+// 070: pedidos do agente externo que precisam de "Permitir/Recusar" no app (spec §6). Um por vez, em fila.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const fila = [];
+  const mostra = () => {
+    const p = fila[0];
+    $("agc-scrim").hidden = !p;
+    if (!p) return;
+    $("agc-d").textContent = `"${p.agente}" pediu para fechar o terminal "${p.rotulo || p.sessao}". O processo dele será encerrado.`;
+    $("agc-no").focus();
+  };
+  const responde = (ok) => {
+    const p = fila.shift();
+    if (p) window.__TAURI__.core.invoke("agent_answer", { id: p.id, ok }).catch(() => {});
+    mostra();
+  };
+  $("agc-ok").onclick = () => responde(true);
+  $("agc-no").onclick = () => responde(false);
+  $("agc").addEventListener("keydown", (e) => { if (e.key === "Escape") responde(false); });
+  window.__TAURI__.event.listen("agent-confirm", (e) => { fila.push(e.payload); if (fila.length === 1) mostra(); });
+  // Prazo vencido no daemon: some da fila sem resposta.
+  window.__TAURI__.event.listen("agent-confirm-end", (e) => {
+    const i = fila.findIndex((p) => p.id === e.payload.id);
+    if (i < 0) return;
+    fila.splice(i, 1);
+    if (i === 0) mostra();
+  });
+})();

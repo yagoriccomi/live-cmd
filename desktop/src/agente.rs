@@ -6,6 +6,8 @@ use crate::ipc::{self, Msg};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
@@ -37,6 +39,25 @@ pub(crate) fn dir() -> PathBuf {
 }
 pub(crate) fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
+/// Prazo para o usuário responder "Permitir/Recusar"; sem resposta, recusa (spec §6). Testes encurtam.
+pub static PRAZO_CONFIRMA_MS: AtomicU64 = AtomicU64::new(120_000);
+static PEDIDO: AtomicU64 = AtomicU64::new(0);
+static PENDENTES: Mutex<Option<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>> = Mutex::new(None);
+
+/// Pede confirmação ao app (`agent-confirm`) e espera "Permitir", "Recusar" ou o prazo.
+async fn confirmar(ev: &ipc::Events, dados: Value) -> bool {
+    let id = PEDIDO.fetch_add(1, Relaxed) + 1;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    PENDENTES.lock().unwrap().get_or_insert_default().insert(id, tx);
+    let mut d = dados;
+    d["id"] = id.into();
+    ev.send("agent-confirm", d);
+    let ok = matches!(tokio::time::timeout(std::time::Duration::from_millis(PRAZO_CONFIRMA_MS.load(Relaxed)), rx).await, Ok(Ok(true)));
+    PENDENTES.lock().unwrap().get_or_insert_default().remove(&id);
+    ev.send("agent-confirm-end", json!({"id": id}));
+    ok
+}
+
 /// RPCs `agent_*` do app (conexão comum, nunca a do agente).
 pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
     match op {
@@ -44,26 +65,34 @@ pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
             Some(on) => Chave::gravar(&dir(), on, now_ms()),
             None => Ok(Chave::carregar(&dir())),
         }.map(|c| json!(c)),
+        "agent_answer" => {
+            let tx = args["id"].as_u64().and_then(|id| PENDENTES.lock().unwrap().get_or_insert_default().remove(&id));
+            Ok(json!(tx.is_some_and(|t| t.send(args["ok"].as_bool() == Some(true)).is_ok())))
+        }
         _ => Err("INVALID_MESSAGE".into()),
     }
 }
 
 /// Conexão de agente no pipe: pedidos `{"t":"tool","id","name","args"}`, respostas `{"t":"tool","id","ok"|"err"}`.
-pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R, mut w: W, d: Arc<dyn ipc::Daemon>) {
+pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R, mut w: W, d: Arc<dyn ipc::Daemon>, nome: String, ev: ipc::Events) {
     let c = d.local(Box::new(|_| {})).ok().map(Arc::new);
+    let cx = Ctx { nome, ev };
     while let Ok(m) = ipc::read_msg(&mut r).await {
         let Msg::Json(v) = m else { continue };
         if v["t"] != "tool" { continue; }
-        let res = ferramenta(v["name"].as_str().unwrap_or(""), &v["args"], c.clone()).await;
+        let res = ferramenta(v["name"].as_str().unwrap_or(""), &v["args"], c.clone(), &cx).await;
         let m = match res { Ok(ok) => json!({"t":"tool","id":v["id"],"ok":ok}), Err(e) => json!({"t":"tool","id":v["id"],"err":e}) };
         if w.write_all(&ipc::pack_json(&m)).await.is_err() { break; }
     }
 }
 
-async fn ferramenta(name: &str, a: &Value, c: Option<Arc<Client>>) -> Result<Value, String> {
+struct Ctx { nome: String, ev: ipc::Events }
+
+async fn ferramenta(name: &str, a: &Value, c: Option<Arc<Client>>, cx: &Ctx) -> Result<Value, String> {
     // Só "local" nesta versão (spec §9): outros PCs entram com a autorização entre PCs.
     if a["alvo"].as_str().is_some_and(|t| t != "local") { return Err("TARGET_UNKNOWN".into()); }
     let sid = || a["sessao"].as_str().map(str::to_owned).ok_or("INVALID_MESSAGE".to_owned());
+    let txt = |k: &str| a[k].as_str().map(str::to_owned).ok_or("INVALID_MESSAGE".to_owned());
     let req = |body: Value| {
         let c = c.clone();
         async move {
@@ -75,6 +104,20 @@ async fn ferramenta(name: &str, a: &Value, c: Option<Arc<Client>>) -> Result<Val
         "listar_alvos" => Ok(json!([{"alvo":"local","nome":"Este PC"}])),
         "listar_sessoes" => req(json!({"type":"session_list"})).await.map(|v| v["sessions"].clone()),
         "ler_sessao" => crate::agent_read(&sid()?).ok_or("NOT_FOUND".into()),
+        "enviar" => crate::agent_type(&sid()?, txt("texto")?.as_bytes()).then(|| json!(true)).ok_or("NOT_FOUND".into()),
+        "criar_sessao" => {
+            let perfil = match a["perfil"].as_str() { Some(p) => p.to_owned(), None => crate::agent_profile().ok_or("NOT_FOUND")? };
+            let mut b = json!({"type":"session_create","profile_id":perfil,"cols":120,"rows":30});
+            if let Some(n) = a["nome"].as_str() { b["label"] = n.into(); }
+            req(b).await.map(|v| json!({"sessao": v["session_id"]}))
+        }
+        "renomear" => req(json!({"type":"session_rename","session_id":sid()?,"label":txt("nome")?})).await.map(|_| json!(true)),
+        // Fechar apaga o processo do terminal: só com "Permitir" no app (spec §6).
+        "fechar" => {
+            let s = sid()?;
+            if !confirmar(&cx.ev, json!({"agente":cx.nome,"acao":"fechar","sessao":s,"rotulo":crate::agent_label(&s)})).await { return Err("DENIED".into()); }
+            req(json!({"type":"session_close","session_id":s})).await.map(|_| json!(true))
+        }
         _ => Err("UNKNOWN_TOOL".into()),
     }
 }
@@ -84,6 +127,10 @@ const FERRAMENTAS: &[(&str, &str, &[&str])] = &[
     ("listar_alvos", "Lista os PCs que o agente pode controlar (nesta versão, só \"local\").", &[]),
     ("listar_sessoes", "Lista as sessões de terminal abertas no live-cmd do alvo.", &[]),
     ("ler_sessao", "Lê a tela atual e o histórico recente (texto) de uma sessão.", &["sessao"]),
+    ("enviar", "Digita texto na sessão (use \"\\r\" para Enter).", &["sessao", "texto"]),
+    ("criar_sessao", "Abre uma sessão nova; \"perfil\" e \"nome\" são opcionais.", &[]),
+    ("renomear", "Troca o nome de uma sessão.", &["sessao", "nome"]),
+    ("fechar", "Fecha uma sessão. Pede \"Permitir\" ao usuário no app; sem resposta em 2 min, recusa.", &["sessao"]),
 ];
 fn esquema(req: &[&str]) -> Value {
     let mut props = json!({"alvo":{"type":"string","description":"PC alvo; padrão \"local\""}});
@@ -94,6 +141,7 @@ fn erro_texto(e: &str) -> String {
     match e {
         "CONTROL_OFF" => "controle desligado: ligue \"Aceitar agente\" nas configurações do app live-cmd".into(),
         "NOT_RUNNING" => "o live-cmd não está aberto neste PC".into(),
+        "DENIED" => "recusado pelo usuário (ou sem resposta no prazo)".into(),
         _ => e.into(),
     }
 }

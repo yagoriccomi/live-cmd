@@ -886,6 +886,27 @@ mod tests {
         assert!(lido["historico"].as_str().unwrap().contains("termd-um"), "{lido}");
         assert!(lido["tela"].is_string());
         assert_eq!(a.call("ler_sessao", &json!({"sessao":sid,"alvo":"outro"})).unwrap_err(), "TARGET_UNKNOWN");
+
+        // 070 fatia 3: escrita chega ao terminal; fechar sem resposta recusa; com "Permitir" fecha.
+        a.call("enviar", &json!({"sessao":sid,"texto":"echo agente-escreveu\r"})).unwrap();
+        wait_output(&rx, &sid, "agente-escreveu");
+        let nova = a.call("criar_sessao", &json!({"nome":"do-agente"})).unwrap()["sessao"].as_str().unwrap().to_owned();
+        a.call("renomear", &json!({"sessao":nova,"nome":"renomeada"})).unwrap();
+        let viva = |id: &str| c.request(json!({"type":"session_list"})).unwrap()["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == id).map(|s| s["label"].clone());
+        assert_eq!(viva(&nova), Some(json!("renomeada")));
+        crate::agente::PRAZO_CONFIRMA_MS.store(300, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(a.call("fechar", &json!({"sessao":nova})).unwrap_err(), "DENIED");
+        assert!(viva(&nova).is_some(), "sem resposta não fecha");
+        crate::agente::PRAZO_CONFIRMA_MS.store(10_000, std::sync::atomic::Ordering::Relaxed);
+        let (ptx, prx) = std::sync::mpsc::channel();
+        sc.watch(move |ev, v| if ev == "agent-confirm" { let _ = ptx.send(v); });
+        std::thread::sleep(Duration::from_millis(300));
+        let fechando = { let ep = ep.clone(); let nova = nova.clone(); std::thread::spawn(move || ipc::AgentConn::connect(&ep, "teste", || {}).unwrap().call("fechar", &json!({"sessao":nova}))) };
+        let pedido = prx.recv_timeout(Duration::from_secs(5)).expect("pedido de confirmação no app");
+        assert_eq!((pedido["agente"].as_str(), pedido["acao"].as_str(), pedido["rotulo"].as_str()), (Some("teste"), Some("fechar"), Some("renomeada")));
+        assert_eq!(sc.rpc("agent_answer", json!({"id":pedido["id"],"ok":true})).unwrap(), true);
+        assert_eq!(fechando.join().unwrap(), Ok(json!(true)));
+        crate::agente::PRAZO_CONFIRMA_MS.store(120_000, std::sync::atomic::Ordering::Relaxed);
         drop(a);
 
         c.request(json!({"type":"session_close","session_id":sid})).unwrap();

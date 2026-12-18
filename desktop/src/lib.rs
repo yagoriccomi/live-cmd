@@ -251,6 +251,20 @@ pub(crate) fn agent_read(sid: &str) -> Option<Value> {
     p.feed(&h.s.tail(&s, 64 * 1024)?);
     Some(json!({"tela": tela, "historico": p.text()}))
 }
+/// 070: digita na sessão como o usuário digitaria; `false` se a sessão não existe.
+pub(crate) fn agent_type(sid: &str, data: &[u8]) -> bool {
+    let Some(s) = auth::uuid_bytes(sid) else { return false };
+    let mut h = hub();
+    if h.s.size(&s).is_none() { return false; }
+    h.s.type_in(&s, data);
+    true
+}
+/// 070: perfil padrão do `criar_sessao` (o primeiro da lista).
+pub(crate) fn agent_profile() -> Option<String> { hub().profiles.first().map(|p| p.0.clone()) }
+/// 070: nome da sessão para o pedido de confirmação.
+pub(crate) fn agent_label(sid: &str) -> String {
+    hub().s.list().into_iter().find(|x| x["session_id"] == sid).map_or(String::new(), |x| x["label"].as_str().unwrap_or("").into())
+}
 /// DPAPI do usuário: só esta conta do Windows decifra a saída salva em `sessions.json`.
 fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};

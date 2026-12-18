@@ -422,7 +422,7 @@ async fn serve_conn(pipe: NamedPipeServer, d: Arc<dyn Daemon>, token: Arc<String
         return;
     }
     if w.write_all(&pack_json(&json!({"t":"hello","ipc_version":IPC_VERSION,"pid":std::process::id(),"build":BUILD,"app":app_tag()}))).await.is_err() { return; }
-    if hello["agent"].is_string() { return agente::serve(r, w, d).await; }
+    if let Some(nome) = hello["agent"].as_str() { return agente::serve(r, w, d, nome.chars().take(40).collect(), events).await; }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let mut app = events.0.subscribe();
