@@ -1,6 +1,6 @@
 # 070 — fatias 1 a 4 integradas (2026-12-18)
 
-Integradas em `exec/fechamento-tickets-desktop` por avanço direto (sem commit de merge), a partir da worktree `agent-a885afde`. Base para o Revisor começar as fatias 5 e 7 a 10.
+Integradas em `exec/fechamento-tickets-desktop` pelo merge `5537feb`, a partir da worktree `agent-a885afde`. Base para o Revisor começar as fatias 5 e 7 a 10.
 
 ## Commits
 
