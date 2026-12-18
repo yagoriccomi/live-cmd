@@ -147,7 +147,7 @@ pub enum Req {
     BatchStatus { batch_id: Fid, cursor: Option<String> },
     BatchCancel(Fid),
     /// Migração (057): abrir, páginas do manifesto, arquivo para o staging e troca final.
-    MigrOpen { migration_id: Fid, root: String },
+    MigrOpen { migration_id: Fid, root: String, chat_root: Option<String> },
     MigrEntries { migration_id: Fid, entries: Vec<(String, u64, [u8; 32])> },
     MigrUp { file_id: Fid, migration_id: Fid, rel: String, size: u64, sha256: [u8; 32], zstd: bool },
     MigrCommit(Fid),
@@ -216,7 +216,14 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
             if !rel_ok(&rel) || o["chunk_size"].as_u64() != Some(CHUNK) || o["total_chunks"].as_u64() != Some(total_chunks(size)) || total_chunks(size) > u32::MAX as u64 { return Err(InvalidMessage); }
             Req::MigrUp { file_id: id("file_id")?, migration_id: id("migration_id")?, rel, size, sha256: unhex(s("sha256")?).ok_or(InvalidMessage)?, zstd: zstd()? }
         }
-        "migration_open" => { fields(&["migration_id", "root"], &[])?; let root = s("root")?.to_owned(); if !valid_path(&root) { return Err(InvalidMessage); } Req::MigrOpen { migration_id: id("migration_id")?, root } }
+        "migration_open" => {
+            fields(&["migration_id", "root"], &["chat_root"])?;
+            let root = s("root")?.to_owned();
+            // `chat_root`: caminho da raiz na origem, só texto para reescrever o `cwd` do chat (058); nunca vira caminho local.
+            let chat_root = opt_s("chat_root")?;
+            if !valid_path(&root) || chat_root.as_ref().is_some_and(|c| c.is_empty() || c.len() > 4096) { return Err(InvalidMessage); }
+            Req::MigrOpen { migration_id: id("migration_id")?, root, chat_root }
+        }
         "migration_entries" => {
             fields(&["migration_id", "entries"], &[])?;
             let a = o["entries"].as_array().filter(|a| a.len() <= 1000).ok_or(InvalidMessage)?;
@@ -632,13 +639,15 @@ pub struct Files {
     gone: HashMap<Fid, (ConnId, u64)>,
     /// Migrações abertas (057).
     m: HashMap<Fid, migr_host::Mig>,
+    /// HOME onde o chat migrado é gravado (058); testes injetam uma pasta temporária.
+    pub home: Option<PathBuf>,
 }
 impl Files {
     pub fn data_dir(&self) -> &Path { &self.data_dir }
     /// Varre o staging (§5): manifesto ilegível ou versão desconhecida → pasta descartada; temporários órfãos listados removidos.
     pub fn open(data_dir: &Path, lim: Limits, env: Env, now: u64) -> Files {
         let (unz_tx, unz_rx) = mpsc::channel();
-        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), unz: HashMap::new(), unz_tx, unz_rx, cursors: HashMap::new(), gone: HashMap::new(), m: HashMap::new() };
+        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), unz: HashMap::new(), unz_tx, unz_rx, cursors: HashMap::new(), gone: HashMap::new(), m: HashMap::new(), home: std::env::var_os("USERPROFILE").map(PathBuf::from) };
         let root = data_dir.join("staging");
         let _ = fs::create_dir_all(&root);
         for e in fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -716,7 +725,7 @@ impl Files {
             Req::BatchDownloadInit { batch_id, path, cursor } => self.batch_down_init(conn, pk, batch_id, &path, cursor, now).map(|v| (v, vec![])),
             Req::BatchResolve { batch_id, root, decisions, apply_all } => self.batch_resolve(pk, batch_id, root, decisions, apply_all, now).map(|v| (v, vec![])),
             Req::BatchStatus { batch_id, cursor } => self.batch_status(conn, pk, batch_id, cursor).map(|v| (v, vec![])),
-            Req::MigrOpen { migration_id, root } => self.migr_open(pk, migration_id, &root).map(|v| (v, vec![])),
+            Req::MigrOpen { migration_id, root, chat_root } => self.migr_open(pk, migration_id, &root, chat_root).map(|v| (v, vec![])),
             Req::MigrEntries { migration_id, entries } => self.migr_entries(pk, migration_id, entries).map(|v| (v, vec![])),
             Req::MigrUp { file_id, migration_id, rel, size, sha256, zstd } => self.migr_up(conn, pk, file_id, migration_id, &rel, size, sha256, zstd, now),
             Req::MigrCommit(mid) => self.migr_commit(pk, mid).map(|v| (v, vec![])),
@@ -1342,7 +1351,7 @@ mod tests {
         Tmp(canon(p).unwrap())
     }
     pub(super) fn new_fid() -> Fid { uuid_v4_lower(&format!("00000000-0000-4000-8000-{:012x}", N.fetch_add(1, Relaxed))).unwrap() }
-    pub(super) fn files(d: &Tmp) -> Files { Files::open(&d.0.join("data"), Limits::default(), Env::default(), NOW) }
+    pub(super) fn files(d: &Tmp) -> Files { let mut f = Files::open(&d.0.join("data"), Limits::default(), Env::default(), NOW); f.home = Some(d.0.join("home")); f }
     fn ctl(mut v: Value) -> String { v["v"] = 1.into(); v["connection_id"] = CID.into(); v["request_id"] = RID.into(); v.to_string() }
     fn req(f: &mut Files, conn: ConnId, pk: &Pk, v: Value, now: u64) -> (Value, Vec<Value>) {
         let Control::Request { req, .. } = parse_control(&ctl(v), CID).unwrap() else { panic!() };

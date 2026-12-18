@@ -6,7 +6,7 @@
 use super::*;
 use crate::migr_apply as ap;
 
-pub(super) struct Mig { owner: Pk, root: PathBuf, entries: Vec<(String, u64, [u8; 32])>, fids: HashMap<String, Fid> }
+pub(super) struct Mig { owner: Pk, root: PathBuf, chat_root: Option<String>, entries: Vec<(String, u64, [u8; 32])>, fids: HashMap<String, Fid> }
 
 /// Existe e não é link nenhum componente de `root` até `p`; componentes ainda inexistentes são aceitos.
 fn no_links_existing(root: &Path, p: &Path) -> bool {
@@ -26,7 +26,41 @@ fn file_sha(p: &Path) -> Option<[u8; 32]> {
     Some(h.finalize().into())
 }
 
+/// Prefixo reservado no manifesto: `<id>.jsonl` e a pasta irmã `<id>/` da sessão (SPEC §Chat).
+const CHAT: &str = ".live-cmd-chat/";
+
 impl Files {
+    /// Instala o chat do staging em `<home>/.openclaude/projects/<encode_path(root)>/`. Sem itens: `null`.
+    /// Recusa (nada gravado): sem `chat_root`, mais de uma sessão, id não-UUID, item fora de `<id>/`, texto não UTF-8.
+    fn chat(root: &Path, id: &str, origin: Option<&str>, es: &[(String, u64, [u8; 32])], home: Option<&Path>) -> R<Value> {
+        let items: Vec<&str> = es.iter().filter_map(|e| e.0.strip_prefix(CHAT)).collect();
+        if items.is_empty() { return Ok(Value::Null); }
+        let (Some(origin), Some(home)) = (origin, home) else { return Err(InvalidMessage) };
+        let ids: Vec<&str> = items.iter().filter_map(|r| r.strip_suffix(".jsonl").filter(|x| !x.contains('/'))).collect();
+        let [sid] = ids[..] else { return Err(InvalidMessage) };
+        let uuid = sid.len() == 36 && sid.bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() });
+        let pre = format!("{sid}/");
+        if !uuid || !items.iter().all(|r| *r == format!("{sid}.jsonl") || r.starts_with(&pre)) { return Err(InvalidMessage); }
+        let st = rel_dir(&ap::staging(root, id), CHAT.trim_end_matches('/'));
+        let text = String::from_utf8(fs::read(st.join(format!("{sid}.jsonl"))).map_err(|e| io_code(&e))?).map_err(|_| InvalidMessage)?;
+        // Caminho que o OpenClaude vê: sem o prefixo de canonicalização do Windows.
+        let new = canon(root).map_err(|e| io_code(&e))?.to_string_lossy().into_owned();
+        let f = crate::migr_chat::install_chat(home, origin, &new, sid, &text).map_err(|e| if e.kind() == io::ErrorKind::InvalidInput { Unauthorized } else { io_code(&e) })?;
+        // Pasta irmã: cópia sob a pasta já conferida; `no_links` antes e depois de criar cada pasta.
+        let base = f.parent().ok_or(IoError)?.to_path_buf();
+        for r in items.iter().filter_map(|r| r.strip_prefix(&pre)) {
+            let dst = rel_dir(&base.join(sid), r);
+            let dir = dst.parent().ok_or(InvalidMessage)?;
+            if !no_links_existing(&base, dir) { return Err(Unauthorized); }
+            fs::create_dir_all(dir).map_err(|e| io_code(&e))?;
+            if !no_links(&base, dir) || fs::symlink_metadata(&dst).is_ok_and(|m| is_link(&m) || m.is_dir()) { return Err(Unauthorized); }
+            let src = rel_dir(&st.join(sid), r);
+            // ponytail: anexo existente e diferente é sobrescrito sem backup; o `.jsonl` já tem backup. Anexos são imutáveis por id.
+            fs::copy(&src, &dst).map_err(|e| io_code(&e))?;
+        }
+        Ok(json!({"id":sid,"path":f.to_string_lossy(),"cwd":new,"resume":format!("openclaude --resume {sid}")}))
+    }
+
     fn mig(&mut self, pk: &Pk, mid: &Fid) -> R<&mut Mig> { self.m.get_mut(mid).filter(|m| m.owner == *pk).ok_or(NotFound) }
 
     /// Arquivo já em staging com tamanho e SHA do manifesto.
@@ -35,12 +69,12 @@ impl Files {
         fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && !is_link(&m) && m.len() == size) && file_sha(&p).as_ref() == Some(sha)
     }
 
-    pub(super) fn migr_open(&mut self, pk: &Pk, mid: Fid, root: &str) -> R<Value> {
+    pub(super) fn migr_open(&mut self, pk: &Pk, mid: Fid, root: &str, chat_root: Option<String>) -> R<Value> {
         // Sem aprovação local para este par e esta pasta: nega (inclusive na retomada, que reabre por aqui).
         let root = crate::migr::approved_root(&self.data_dir, pk, Path::new(root)).map_err(|_| Unauthorized)?;
         let keep = self.m.remove(&mid).filter(|m| m.owner == *pk && m.root == root);
         let (entries, fids) = keep.map(|m| (m.entries, m.fids)).unwrap_or_default();
-        self.m.insert(mid, Mig { owner: *pk, root: root.clone(), entries, fids });
+        self.m.insert(mid, Mig { owner: *pk, root: root.clone(), chat_root, entries, fids });
         Ok(json!({"type":"migration_open_ok","migration_id":uuid_str(&mid),"root":root.to_string_lossy()}))
     }
 
@@ -86,14 +120,19 @@ impl Files {
             if !Self::staged(&root, &id, r, *n, s) { return Err(HashMismatch); }
             if !no_links_existing(&root, &rel_dir(&root, r)) { return Err(Unauthorized); }
         }
-        let man: Vec<crate::migr::Entry> = m.entries.iter().map(|(r, n, s)| crate::migr::Entry { rel_path: r.clone(), size_bytes: *n, sha256: hex(s), mtime_ms: 0 }).collect();
+        // Chat (058): sai do manifesto da raiz e vai para a pasta de projetos do OpenClaude, antes da troca.
+        let (origin, es, home) = (m.chat_root.clone(), m.entries.clone(), self.home.clone());
+        let chat = Self::chat(&root, &id, origin.as_deref(), &es, home.as_deref())?;
+        let m = self.mig(pk, &mid)?;
+        let man: Vec<crate::migr::Entry> = m.entries.iter().filter(|e| !e.0.starts_with(CHAT)).map(|(r, n, s)| crate::migr::Entry { rel_path: r.clone(), size_bytes: *n, sha256: hex(s), mtime_ms: 0 }).collect();
         let dest = crate::migr::build(&root, &[]).map_err(|e| io_code(&e))?;
         let steps = ap::plan(&man, &dest.entries);
         let backed = steps.iter().any(|s| matches!(s.1, ap::Step::Backup | ap::Step::BackupPlace));
+        let _ = fs::remove_dir_all(rel_dir(&ap::staging(&root, &id), CHAT.trim_end_matches('/')));
         let bk = ap::apply(&root, &id, &steps, &ap::stamp(std::time::SystemTime::now())).map_err(|e| io_code(&e))?;
         self.m.remove(&mid);
         let bk = backed.then(|| bk.to_string_lossy().into_owned());
-        Ok(json!({"type":"migration_commit_ok","migration_id":id,"backup_path":bk}))
+        Ok(json!({"type":"migration_commit_ok","migration_id":id,"backup_path":bk,"chat":chat}))
     }
 }
 
@@ -279,6 +318,79 @@ mod tests {
         // Aprovação revogada: a próxima retomada é negada.
         fs::remove_dir_all(f.data_dir().join("migration-approvals")).unwrap();
         assert_eq!(open(&mut f, &PK, &mid, &dst).unwrap_err(), Unauthorized);
+    }
+
+    const SID: &str = "0123abcd-0000-4000-8000-00000000beef";
+    /// Projeto em `src` com o chat `SID` em `.live-cmd-chat/`; envia tudo para `dst` e confirma. Devolve o relatório.
+    fn chat_run(d: &Tmp, src: &Path, dst: &Path, origin: &str, jsonl: &str) -> Value {
+        let mut f = files(d);
+        fs::create_dir_all(src.join(".live-cmd-chat").join(SID)).unwrap();
+        fs::write(src.join("x.txt"), b"x").unwrap();
+        fs::write(src.join(format!(".live-cmd-chat/{SID}.jsonl")), jsonl).unwrap();
+        fs::write(src.join(format!(".live-cmd-chat/{SID}/anexo.txt")), b"anexo").unwrap();
+        fs::create_dir_all(dst).unwrap();
+        crate::migr::approve_root_local(f.data_dir(), &PK, dst).unwrap();
+        let mid = new_fid();
+        r(&mut f, &PK, json!({"type":"migration_open","migration_id":uuid_str(&mid),"root":dst.to_str(),"chat_root":origin})).unwrap();
+        all(&mut f, &mid, src);
+        let v = r(&mut f, &PK, json!({"type":"migration_commit","migration_id":uuid_str(&mid)})).unwrap().0;
+        assert!(!dst.join(".live-cmd-chat").exists(), "chat não entra na raiz");
+        assert_eq!(fs::read(dst.join("x.txt")).unwrap(), b"x");
+        v
+    }
+
+    /// I5. Caminho igual: o `.jsonl` chega em `<HOME falso>/.openclaude/projects/<pasta>/` com o mesmo SHA.
+    #[test] fn i5_chat_caminho_igual() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
+        let d = tmp();
+        let (src, dst) = (d.0.join("a"), d.0.join("b"));
+        let line = format!("{{\"cwd\":{}}}
+", json!(dst.to_str().unwrap()));
+        let v = chat_run(&d, &src, &dst, dst.to_str().unwrap(), &line);
+        let dir = d.0.join("home/.openclaude/projects").join(crate::migr_chat::encode_path(dst.to_str().unwrap()));
+        assert_eq!(sha(&fs::read(dir.join(format!("{SID}.jsonl"))).unwrap()), sha(line.as_bytes()));
+        assert_eq!(fs::read(dir.join(SID).join("anexo.txt")).unwrap(), b"anexo");
+        assert_eq!(v["chat"]["resume"], format!("openclaude --resume {SID}"));
+        assert_eq!(v["chat"]["cwd"], dst.to_str().unwrap());
+    }
+
+    /// I5. Caminho diferente: pasta codificada do novo caminho, `cwd` de cada linha reescrito.
+    #[test] fn i5_chat_caminho_diferente() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
+        let d = tmp();
+        let (src, dst) = (d.0.join("a"), d.0.join("b"));
+        let old = r"C:\Origem\proj";
+        let text = format!("{{\"cwd\":{}}}
+{{\"cwd\":{},\"x\":1}}
+", json!(old), json!(format!(r"{old}\src")));
+        let v = chat_run(&d, &src, &dst, old, &text);
+        let new = dst.to_str().unwrap();
+        let p = d.0.join("home/.openclaude/projects").join(crate::migr_chat::encode_path(new)).join(format!("{SID}.jsonl"));
+        let got = fs::read_to_string(p).unwrap();
+        let cwds: Vec<String> = got.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["cwd"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(cwds, vec![new.to_owned(), format!(r"{new}\src")]);
+        assert!(!d.0.join("home/.openclaude/projects").join(crate::migr_chat::encode_path(old)).exists());
+        assert_eq!(v["chat"]["resume"], format!("openclaude --resume {SID}"));
+        assert_eq!(v["chat"]["cwd"], new);
+    }
+
+    /// Chat com id que não é UUID: recusa antes de mexer na raiz e no HOME.
+    #[test] fn chat_invalido_recusa() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
+        let d = tmp();
+        let mut f = files(&d);
+        let (src, dst) = (d.0.join("a"), d.0.join("b"));
+        fs::create_dir_all(src.join(".live-cmd-chat")).unwrap();
+        fs::write(src.join(".live-cmd-chat/nao-uuid.jsonl"), b"{}").unwrap();
+        fs::write(src.join("x.txt"), b"x").unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        crate::migr::approve_root_local(f.data_dir(), &PK, &dst).unwrap();
+        let mid = new_fid();
+        r(&mut f, &PK, json!({"type":"migration_open","migration_id":uuid_str(&mid),"root":dst.to_str(),"chat_root":"C:/o"})).unwrap();
+        all(&mut f, &mid, &src);
+        assert_eq!(r(&mut f, &PK, json!({"type":"migration_commit","migration_id":uuid_str(&mid)})).unwrap_err(), InvalidMessage);
+        assert!(!d.0.join("home").exists());
+        assert!(!dst.join("x.txt").exists());
     }
 
     /// I4. Arquivo mudou na origem durante a cópia: o commit falha e a raiz do destino fica intacta.
