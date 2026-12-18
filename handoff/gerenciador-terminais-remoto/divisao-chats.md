@@ -14,6 +14,7 @@ Regras definidas pelo usuário (`answers/2026_12_18 gerenciador-terminais-remoto
 | Roteiro de conferência único da lista "esperando teste" | Orquestrador (`roteiro-conferencia-0.2.10.md`) |
 
 - **Atenção quem parte de `8aaa31d` ou antes (070 fatias 5/7, 073):** `5f699ca` e `106fcc8` mudaram `desktop/src/agente.rs` (`serve` lê o pipe numa tarefa própria, a chave é conferida a cada pedido, `confirmar` usa um guard `Pedido`, `derrubar_agentes()`) e o fim do teste `pipe_sessao_sobrevive_a_reconexao` em `client.rs`. Trazer a branch antes de pedir integração.
+- **Integrado:** 073 fase 1 no merge `24cb149`, às 17:20 de 2026-12-18. O conflito em `agente.rs` foi resolvido mantendo os dois lados. Quem trouxer a branch agora recebe o 070 com as correções e o 073 juntos. O 070-fatia-7 (Revisor) e o 071 continuam sem integrar.
 - Integração: avisar o Orquestrador em `handoff/` (ou ao usuário) quando a branch estiver pronta; ele integra, roda `cargo test --lib` e os E2E tocados.
 - A v0.2.9 já está publicada (2026-12-18, com 014 e 027). Não sai nenhuma versão intermediária.
 - A 0.2.10 leva o que já está na branch, mais as fatias 1 a 4 do 070 e o 071 (`043.md` #2).
