@@ -197,10 +197,14 @@ mod tests {
     fn comum_de_app_elevado_nao_e_admin() {
         let _heavy = crate::tests::HEAVY.blocking_lock();
         assert!(super::elevated(), "rode este teste num terminal elevado");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _p = ConPty::spawn("cmd /c net session >/dev/null 2>&1 & exit", None, 80, 25, move |e| if let Ev::Exit(c) = e { let _ = tx.send(c); }).unwrap();
-        let code = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-        assert_ne!(code, 0, "net session passou: terminal comum herdou a elevação");
+        let net = |elevado: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let on = move |e| if let Ev::Exit(c) = e { let _ = tx.send(c); };
+            let _p = if elevado { ConPty::spawn_elevado("net session", None, 80, 25, on) } else { ConPty::spawn("net session", None, 80, 25, on) }.unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
+        };
+        assert_ne!(net(false), 0, "net session passou: terminal comum herdou a elevação");
+        assert_eq!(net(true), 0, "terminal de administrador sem elevação");
     }
     use std::time::{Duration, Instant};
 
