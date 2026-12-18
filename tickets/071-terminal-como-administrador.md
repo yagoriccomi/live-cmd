@@ -29,3 +29,9 @@ O app não tem código para elevar terminal (não há `runas`, manifesto `requir
 - Como o terminal de administrador sobrevive a reinício do app, se é que deve sobreviver.
 
 Decisões das perguntas para a spec: [`answers/2026_12_18 gerenciador-terminais-remoto 041.md`](../answers/2026_12_18%20gerenciador-terminais-remoto%20041.md). Elevação pelo aviso do UAC; reinício do app fecha o terminal de administrador.
+
+## Evidência (parcial, 2026-12-18)
+- Terminal comum de app elevado: `conpty.rs` cria o processo com token Safer "usuário comum" e integridade média (`CreateProcessAsUserW`) quando o processo está elevado. Prova automática: `cd desktop && cargo test --lib -- --ignored comum_de_app_elevado` num terminal "Como administrador" (exige `net session` falhar no filho). Ainda não rodado elevado.
+- Regra de autorização: `desktop/src/admin.rs` (`Admin::abrir/entrada/reinicio`, relógio injetado, sobre `totp.rs`). Testes: recusa antes do UAC sem código, entrada recusada após 4 h, reinício revoga e devolve os terminais a fechar. Vermelho visto (3 falhas com a checagem desligada) e verde.
+- Baterias: `cd desktop && cargo test` saida=0 (257 ok, 12 ignorados); `cd desktop/app && cargo test` saida=0 (57 ok); `node --test ui/` saida=0.
+- Falta: ajudante elevado (`--admin-pty` por `ShellExecuteExW runas` + pipe com ACL do usuário), ligar `Admin` ao caminho de entrada/criação do hub e ao reinício, pedido na UI e marcador no card e na aba. Por isso o Status não muda.
