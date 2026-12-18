@@ -10,6 +10,7 @@
 <script src="tree.js" defer></script>
 <script src="terminal.js" defer></script>
 <script src="extras.js" defer></script>
+<script src="autosave.js" defer></script>
 <script src="agents.js" defer></script>
 <script src="ssh.js" defer></script>
 <script src="historico.js" defer></script>
@@ -316,9 +317,8 @@
               <div class="alert alert-warn" role="alert" id="ag-prof-err" hidden><p></p></div>
               <p class="muted" id="ag-prof-default" hidden>Usando agentes padrão.</p>
               <table id="ag-prof-table" hidden><thead><tr><th scope="col">Nome</th><th scope="col">Comando</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead><tbody id="ag-prof-body"></tbody></table>
-              <p class="inline"><button type="button" id="ag-prof-add">Adicionar agente</button><button type="button" class="btn-primary" id="ag-prof-save">Salvar agentes</button></p>
-              <p class="field-error" role="alert" id="ag-prof-e" hidden>Cada agente precisa de nome (até 40 caracteres) e comando válidos; comandos extras não podem conter caracteres de controle ou de shell.</p>
-              <p class="ok-text" role="status" id="ag-prof-msg"></p>
+              <p class="inline"><button type="button" id="ag-prof-add">Adicionar agente</button></p>
+              <p role="status" id="ag-prof-msg"></p>
             </fieldset>
             <fieldset id="cfg-srv"><legend>Servidor de sinalização</legend>
               <label for="srv">Endereço</label>
@@ -356,9 +356,8 @@
               <p class="muted" id="prof-default" hidden>Usando perfis padrão (PowerShell e WSL).</p>
               <table id="prof-table" hidden><thead><tr><th scope="col">Nome</th><th scope="col">Comando</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead><tbody id="prof-body"></tbody></table>
               <datalist id="prof-shells"></datalist>
-              <p class="inline"><button type="button" id="prof-add">Adicionar shell</button><button type="button" class="btn-primary" id="prof-save">Salvar perfis</button></p>
-              <p class="field-error" role="alert" id="prof-e" hidden>Cada perfil precisa de nome (até 40 caracteres) e comando, sem caracteres de controle.</p>
-              <p class="ok-text" role="status" id="prof-msg"></p>
+              <p class="inline"><button type="button" id="prof-add">Adicionar shell</button></p>
+              <p role="status" id="prof-msg"></p>
               <button type="button" id="open-dir">Abrir pasta de configuração</button>
               <p class="muted small">Mudanças valem para os próximos terminais. Outros PCs conectados reconectam em segundos.</p>
             </fieldset>
