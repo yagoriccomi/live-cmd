@@ -27,3 +27,5 @@ O app não tem código para elevar terminal (não há `runas`, manifesto `requir
 ## Perguntas para a spec
 - Como o daemon cria um processo elevado sem rodar inteiro elevado (serviço separado, tarefa agendada, `ShellExecute` com `runas` e o aviso do UAC do Windows).
 - Como o terminal de administrador sobrevive a reinício do app, se é que deve sobreviver.
+
+Decisões das perguntas para a spec: [`answers/2026_12_18 gerenciador-terminais-remoto 041.md`](../answers/2026_12_18%20gerenciador-terminais-remoto%20041.md). Elevação pelo aviso do UAC; reinício do app fecha o terminal de administrador.
