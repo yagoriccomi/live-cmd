@@ -16,7 +16,7 @@ fn main() {
             })?);
         }
         let r = conn.as_mut().unwrap().call(n, a);
-        if r.as_deref().err() == Some("NOT_CONNECTED") { conn = None; }
+        if r.as_ref().is_err_and(|e| e == "NOT_CONNECTED") { conn = None; }
         r
     };
     let mut out = std::io::stdout().lock();
