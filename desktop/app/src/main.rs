@@ -321,18 +321,20 @@ static FIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 fn fit_window(w: &tauri::WebviewWindow, grow: bool) {
     if w.is_maximized().unwrap_or(false) || w.is_minimized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false) { return; }
     let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else { return };
+    // Sem decoração, o retângulo externo inclui a borda invisível de redimensionamento: o encaixe
+    // mede pelo cliente (o que se vê) para não "corrigir" estouro falso (tickets 051 e 052).
+    let (ip, is) = (w.inner_position().unwrap_or(pos), w.inner_size().unwrap_or(size));
     let (cx, cy) = (pos.x as f64 + size.width as f64 / 2.0, pos.y as f64 + size.height as f64 / 2.0);
     let mon = w.monitor_from_point(cx, cy).ok().flatten().or_else(|| w.current_monitor().ok().flatten())
         .or_else(|| w.primary_monitor().ok().flatten());
     let Some(mon) = mon else { return };
     let a = mon.work_area();
     let (ax, ay, aw, ah) = (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32);
-    let (x, y, ww, wh) = window_fit::fit((pos.x, pos.y, size.width as i32, size.height as i32), (ax, ay, aw, ah), grow);
-    if (ww, wh) != (size.width as i32, size.height as i32) {
-        // outer_size inclui a borda; set_size é do conteúdo: desconta a diferença.
-        let inner = w.inner_size().unwrap_or(size);
-        let (dw, dh) = (size.width as i32 - inner.width as i32, size.height as i32 - inner.height as i32);
-        let _ = w.set_size(tauri::PhysicalSize::new((ww - dw).max(1) as u32, (wh - dh).max(1) as u32));
+    let outer = (pos.x, pos.y, size.width as i32, size.height as i32);
+    let (x, y, ww, wh) = window_fit::fit_visible(outer, (ip.x, ip.y, is.width as i32, is.height as i32), (ax, ay, aw, ah), grow);
+    if (ww, wh) != (outer.2, outer.3) {
+        // set_size é do conteúdo: desconta a borda.
+        let _ = w.set_size(tauri::PhysicalSize::new((ww - outer.2 + is.width as i32).max(1) as u32, (wh - outer.3 + is.height as i32).max(1) as u32));
     }
     if (x, y) != (pos.x, pos.y) { let _ = w.set_position(tauri::PhysicalPosition::new(x, y)); }
 }
