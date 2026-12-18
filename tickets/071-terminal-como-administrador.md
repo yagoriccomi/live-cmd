@@ -14,11 +14,12 @@ O app não tem código para elevar terminal (não há `runas`, manifesto `requir
   - no próprio PC, válida por 12 h;
   - em outro PC, válida por 4 h (em outro PC qualquer comando já exige essa autorização, pelo 069).
 - Vencida a autorização, o terminal de administrador para de aceitar entrada até nova biometria.
+- Reiniciar o app do Live CMD (o que inclui reiniciar o PC) também invalida a autorização; reiniciar só um terminal não invalida: a biometria é pedida de novo, mesmo antes das 12 h (ou das 4 h, em outro PC). A autorização não fica gravada em disco de forma que sobreviva ao reinício.
 - Vale para o usuário no app e para um agente pelo conector MCP do 070.
 
 ## Critérios de aceite
 - Prova de que um terminal comum aberto por um app elevado roda sem elevação (por exemplo, `net session` falha nele).
-- Prova de que o terminal de administrador só abre com a autorização válida e recusa entrada depois que ela vence.
+- Prova de que o terminal de administrador só abre com a autorização válida e recusa entrada depois que ela vence ou depois de reiniciar o app.
 - O marcador de administrador aparece no card e na aba sem depender só de cor.
 - Teste no app real, em instância isolada.
 
