@@ -2,7 +2,7 @@
 **Status:** Aberto
 **Tipo:** task
 **Origem:** Pedido do usuário (voz, 2026-12-18).
-**Blocked by:** 069
+**Blocked by:** 069, 067
 
 ## Escopo
 Implementar o que a spec do 069 aprovar: uma interface local para um agente observar e operar o app em uso, com autorização do usuário, indicador visível e registro de ações. Este ticket será dividido em fatias pequenas (uma por capacidade, por exemplo ler sessão, enviar entrada, capturar tela) depois da spec.

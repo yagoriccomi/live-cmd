@@ -1,0 +1,23 @@
+# Decisões — gerenciador-terminais-remoto — 2026-12-18
+**Contexto:** Tickets 069 e 070: um agente externo (Claude Code, Codex, OpenClaude, Antigravity) dispara comandos no PC ativo, em servidores SSH e em PCs pareados, e coordena os chats de agente que rodam nos terminais.
+**Modo:** levantar
+
+| # | Peso | Pergunta | Decisão | Consequência |
+|---|---|---|---|---|
+| 1 | Bloqueante | O que o agente pode fazer com o controle ligado | Ler e escrever à vontade; ação destrutiva (apagar, fechar sessão) pede o sim do usuário | O agente coordena chats sem aprovação por passo |
+| 2 | Bloqueante | Como o agente se conecta ao Live CMD | Conector MCP instalado pelo Live CMD | Serve a todos os agentes do usuário, sem depender da tela |
+| 3 | Bloqueante | Por onde começar | Primeira versão: PC ativo e chats de agente; SSH e PCs pareados na fatia seguinte | Entrega antes o uso principal (coordenar chats) |
+| 4 | Importante | Onde o agente que comanda pode rodar | Em qualquer PC pareado (o usuário escolheu contra a recomendada, que era só no PC do app) | Exige que um PC invadido não consiga comandar os outros (itens 6 e 9) |
+| 5 | Importante | Como ligar o controle | Por tempo: 12 h, renovação explícita | Esquecer ligado não deixa aberto para sempre |
+| 6 | Importante | PC remoto precisa autorizar | Cada PC tem a própria chave "aceitar agente" | Um PC invadido só alcança os PCs que o usuário liberou |
+| 7 | Importante | Como evitar atropelo nos chats | O agente só envia quando o chat está aguardando resposta | Depende do ticket 067 (estados do chat) |
+| 8 | Detalhe | Onde ver o que o agente fez | Lista no app, na hora, e arquivo com o histórico | Confere na hora e depois |
+| 9 | Bloqueante | Onde fica a chave que autoriza o envio de comandos entre PCs | No celular. O usuário aprova a sessão com biometria, e o celular assina uma autorização de 12 h que os PCs exigem em todo comando. Nenhum PC guarda chave capaz de criar ou estender essa autorização | Um PC invadido não forja autorização nova, mas usa a que estiver valendo até ela vencer |
+| 10 | Bloqueante | Como renovar a autorização | O celular pede biometria a cada 12 h, por notificação | O agente para se o usuário não renovar (por exemplo, dormindo) |
+
+**Confirmações** (decisões antigas que continuam valendo): nenhuma.
+**Premissas** (recomendadas aceitas por "não sei" ou não perguntadas no modo só bloqueantes): nenhuma.
+**Ainda em aberto** (dependiam de algo fora desta sessão):
+- Se a autorização do celular vale também para comandos no próprio PC ativo, ou só para os envios entre PCs.
+- O que acontece com um comando em andamento quando a autorização vence: termina ou é interrompido.
+- Desenho criptográfico da autorização (formato, chave do celular, revogação) fica para a spec do 069.

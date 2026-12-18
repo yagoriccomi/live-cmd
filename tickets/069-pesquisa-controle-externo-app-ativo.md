@@ -16,6 +16,9 @@ O usuário quer um alvo só na interface, cobrindo tudo o que o app já alcança
 - Essa instância não é o app em uso: não tem as sessões, abas e cards reais do usuário.
 - O daemon já expõe um pipe local (`ServiceClient`, `live_cmd_echo::ipc`). Não há API documentada para um agente externo listar, ler ou escrever nas sessões do app ativo.
 
+## Decisões já tomadas
+Ver [`answers/2026_12_18 gerenciador-terminais-remoto 038.md`](../answers/2026_12_18%20gerenciador-terminais-remoto%20038.md). Em resumo: conector MCP; o agente lê e escreve à vontade, e ação destrutiva pede confirmação; a primeira versão cobre o PC ativo e os chats; o agente pode rodar em qualquer PC pareado, e cada PC aceita ou recusa agentes. Todo envio exige uma autorização de 12 h assinada pelo celular, com biometria a cada 12 h, e nenhum PC guarda chave capaz de criá-la. O agente só escreve num chat quando ele está aguardando resposta (067). As ações ficam numa lista no app e num arquivo. As perguntas 1 a 5 abaixo estão respondidas; o que falta é o desenho técnico das 6 a 8 e o formato criptográfico da autorização.
+
 ## Escopo
 Descobrir como um agente (por exemplo, o Claude Code) pode observar e operar o app ativo de fora, e propor o desenho com segurança. Entregável: `docs/planos/SPEC-controle-externo-app-ativo.md` e a decisão registrada no ticket 070.
 
