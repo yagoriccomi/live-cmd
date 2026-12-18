@@ -2,7 +2,14 @@
 **Status:** Aberto
 **Tipo:** research
 **Origem:** Pedido do usuário (voz, 2026-12-18). Hoje um agente só consegue conferir o app real numa instância isolada de teste. Ele não consegue operar o app que o usuário está usando.
-**Relacionado:** [043 — E2E de sinalização local](043-e2e-sinalizacao-local.md).
+**Relacionado:** [043 — E2E de sinalização local](043-e2e-sinalizacao-local.md), [019 — Tela do agente](019-tela-agente.md), [067 — Estados do chat](067-estados-chat.md).
+
+## Alvos
+O usuário quer um alvo só na interface, cobrindo tudo o que o app já alcança:
+1. **PC ativo:** sessões PTY locais do app em uso.
+2. **Servidores SSH:** as conexões de `ssh.rs` (`ssh_list`, `ssh_connect`, `exec`).
+3. **Peers P2P:** outros PCs e o celular pareados pelo canal WebRTC.
+4. **Chats de agente dentro do app:** as sessões de `agents.rs` (`agent_list`, `agent_resume`), para o usuário coordenar de fora os agentes que já rodam nos terminais.
 
 ## Situação atual
 - O e2e (`desktop/app/e2e`, README seção "Teste e2e do app real") usa `tauri-driver` e `msedgedriver` (WebDriver) sobre uma instância separada. A variável `LIVE_CMD_INSTANCE` isola o pipe do daemon, dispensa a instância única e abre o terminal (`desktop/app/src/main.rs`).
@@ -19,6 +26,8 @@ Perguntas a responder:
 4. Como o usuário vê e interrompe o que o agente faz (indicador na barra, botão de cortar, registro das ações)?
 5. O que nunca é permitido sem confirmação na hora (apagar sessão, colar em terminal de produção, ação destrutiva).
 6. Funciona também a distância, pelo caminho WebRTC do celular, ou só local?
+7. Como o agente escolhe o alvo (PC ativo, servidor SSH, peer P2P) e como a mesma autorização vale ou não para cada um? Controle de um PC remoto nunca pode ser mais amplo do que o que aquele PC já deixou o usuário fazer.
+8. Como o agente coordena chats que rodam dentro dos terminais: listar, ler o estado (ver 067), enviar instrução, retomar sessão, e como evitar que dois coordenadores escrevam no mesmo chat ao mesmo tempo.
 
 ## Critérios de aceite
 - Spec com a superfície escolhida, o modelo de autorização, o limite de leitura e escrita e o registro de ações.
