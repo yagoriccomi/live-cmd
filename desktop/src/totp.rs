@@ -41,6 +41,8 @@ fn base32(dados: &[u8]) -> String {
 pub struct Segredo([u8; 20]);
 
 impl Segredo {
+    #[cfg(test)]
+    pub(crate) fn de_bytes(b: [u8; 20]) -> Self { Self(b) }
     pub fn gerar() -> Result<Self, String> {
         let mut b = [0u8; 20];
         getrandom::getrandom(&mut b).map_err(|_| "RANDOM".to_string())?;
