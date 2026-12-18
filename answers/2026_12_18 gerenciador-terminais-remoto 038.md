@@ -18,6 +18,8 @@
 | 12 | Bloqueante | Terminais com permissão de administrador | Terminal comum nunca roda como administrador. Rodar como administrador é escolha explícita por terminal e exige a autorização do item 11 | Novo ticket 071 |
 | 14 | Bloqueante | De onde vem o segundo fator (substitui a biometria no celular dos itens 9 a 11) | Código de 6 dígitos de app autenticador (TOTP), digitado no PC onde o usuário está. Para acessar outro PC, a tela de liberação aparece no PC de origem, e o PC de destino confere o código. Cada código vale uma vez | Funciona sem o app do Live CMD no celular. O segredo do autenticador de cada PC fica só nele e no celular, então outro PC invadido não gera código. Limite: um PC de origem invadido vê o código digitado e herda a autorização de 4 h que ele abre |
 | 15 | Importante | Aprovar também pelo celular | Depois da primeira versão, o app Android do Live CMD vira segunda forma de aprovar, com o mesmo poder do código do autenticador; o usuário escolhe na hora | Ticket 072 |
+| 16 | Importante | Prazo da autorização entre PCs | Passa de 4 h para 2 h, em ticket separado | Ticket 074; até ele fechar, os tickets 069, 071 e 072 ainda dizem 4 h |
+| 17 | Importante | Até onde vai o agente | Usa o app inteiro: configurações, pareamento de celulares e PCs, servidores SSH, conexões; conceder acesso novo exige o segundo fator na hora | Ticket 073 |
 | 13 | Importante | O que acontece numa atualização do app | Toda atualização força a renovação de todas as autorizações, em todos os PCs, e desconecta os agentes | Um intruso com autorização valendo perde o acesso a cada atualização |
 
 **Confirmações** (decisões antigas que continuam valendo): nenhuma.
