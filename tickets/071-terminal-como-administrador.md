@@ -15,6 +15,7 @@ O app não tem código para elevar terminal (não há `runas`, manifesto `requir
   - em outro PC, válida por 4 h (em outro PC qualquer comando já exige essa autorização, pelo 069).
 - Vencida a autorização, o terminal de administrador para de aceitar entrada até nova biometria.
 - Reiniciar o app do Live CMD (o que inclui reiniciar o PC) também invalida a autorização; reiniciar só um terminal não invalida: a biometria é pedida de novo, mesmo antes das 12 h (ou das 4 h, em outro PC). A autorização não fica gravada em disco de forma que sobreviva ao reinício.
+- Atualização do app força a renovação de todas as autorizações, em todos os PCs: as de 12 h e as de 4 h caem, os agentes conectados são desconectados e a biometria é pedida de novo. Assim um intruso que tenha uma autorização valendo perde o acesso.
 - Vale para o usuário no app e para um agente pelo conector MCP do 070.
 
 ## Critérios de aceite

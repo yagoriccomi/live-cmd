@@ -16,6 +16,7 @@
 | 10 | Bloqueante | Como renovar a autorização | O celular pede biometria por notificação; o prazo depende do alvo (item 11) | O agente para se o usuário não renovar (por exemplo, dormindo) |
 | 11 | Bloqueante | Quando a biometria do celular é exigida (substitui o prazo único de 12 h dos itens 9 e 10) | Outro PC: sempre, para qualquer terminal ou comando, renovada a cada 4 h. Próprio PC: só para terminal de administrador, renovada a cada 12 h; terminal comum no próprio PC não pede. Reiniciar o app do Live CMD (inclusive por reinício do PC) invalida a autorização e pede biometria de novo; reiniciar só um terminal não | Um PC invadido nunca comanda outro sem a autorização de 4 h; o uso local comum fica sem atrito |
 | 12 | Bloqueante | Terminais com permissão de administrador | Terminal comum nunca roda como administrador. Rodar como administrador é escolha explícita por terminal e exige a autorização do item 11 | Novo ticket 071 |
+| 13 | Importante | O que acontece numa atualização do app | Toda atualização força a renovação de todas as autorizações, em todos os PCs, e desconecta os agentes | Um intruso com autorização valendo perde o acesso a cada atualização |
 
 **Confirmações** (decisões antigas que continuam valendo): nenhuma.
 **Premissas** (recomendadas aceitas por "não sei" ou não perguntadas no modo só bloqueantes): nenhuma.
