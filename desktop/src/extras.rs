@@ -29,7 +29,8 @@ pub const API: u64 = 1;
 /// - `folders`: navegador de pastas do PC (`folder_list`); `ssh_keys`: seletor da chave em `%USERPROFILE%\.ssh`
 ///   (`ssh_key_list`); `agent_default`: "Salvar como padrão" do agente (`agent_default_get`/`agent_default_set`).
 /// - `layout_get`: leitura do layout e dos badges manuais da lista de sessões.
-pub const CAPS: [&str; 15] = ["agents", "ssh", "history", "folders", "ssh_keys", "agent_default", "settings", "ssh_opts", "agent_waiting", "history_sessions", "agent_args", "zstd", "fs_mkdir", "unzip", "layout_get"];
+/// - `migration`: controles `migration_*` e `file_upload_init` com `migration_id` no `file-channel` (057).
+pub const CAPS: [&str; 16] = ["agents", "ssh", "history", "folders", "ssh_keys", "agent_default", "settings", "ssh_opts", "agent_waiting", "history_sessions", "agent_args", "zstd", "fs_mkdir", "unzip", "layout_get", "migration"];
 /// Sessão reservada da pergunta de capacidades (UUID v4 válido que o host nunca gera).
 pub const CAPS_PROBE: &str = "00000000-0000-4000-8000-000000000001";
 /// `session_attach` para [`CAPS_PROBE`]? (Antes de ir ao hub: nunca anexa nada.)

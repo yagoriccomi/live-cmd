@@ -1,12 +1,9 @@
 //! Manifesto da migração de projeto (ticket 054, SPEC-migracao-projeto §Manifesto).
 //!
-//! A contenção de aprovação e staging (057) é verificada por `scripts/check-contencao-057.sh`.
+//! Aprovação da raiz de destino (057): local, por pasta canônica e por chave do par; a interface é do 059.
 use serde_json::{json, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
-// Mantenha o protótipo fora do host até aprovação e staging terem isolamento
-// por handle ou por privilégio, inclusive durante a escrita C4.
-#[cfg(test)]
 fn approval(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<(PathBuf, PathBuf)> {
     use sha2::{Digest, Sha256};
     use std::os::windows::ffi::OsStrExt;
@@ -25,13 +22,11 @@ fn approval(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<(PathBuf, 
 }
 
 /// Apenas para a interface local. `state` é o diretório privado de estado do host.
-#[cfg(test)]
 pub fn approve_root_local(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<()> {
     let (_, record) = approval(state, peer, root)?;
     fs::create_dir_all(record)
 }
 
-#[cfg(test)]
 pub fn approved_root(state: &Path, peer: &[u8; 32], root: &Path) -> io::Result<PathBuf> {
     let (root, record) = approval(state, peer, root)?;
     match fs::symlink_metadata(record) {
@@ -179,6 +174,16 @@ impl Manifest {
 pub fn sha256(manifest: &Value) -> String {
     use sha2::Digest;
     crate::files::hex(&sha2::Sha256::digest(serde_json::to_vec(manifest).unwrap_or_default()))
+}
+
+/// Quietude no fim da cópia (SPEC §Pré-condição): `rel_path` cujo tamanho ou `mtime` mudou desde o manifesto.
+/// `mtime_ms == 0` (sem registro) compara só o tamanho.
+pub fn changed(root: &Path, entries: &[Entry]) -> Vec<String> {
+    entries.iter().filter(|e| {
+        let Ok(m) = fs::symlink_metadata(root.join(&e.rel_path)) else { return true };
+        let ms = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+        m.len() != e.size_bytes || (e.mtime_ms != 0 && ms != e.mtime_ms)
+    }).map(|e| e.rel_path.clone()).collect()
 }
 
 /// Páginas de até 1000 itens ou 48 KiB (C4 §8A). Item maior que 48 KiB vai sozinho.

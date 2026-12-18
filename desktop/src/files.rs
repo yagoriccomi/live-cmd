@@ -10,6 +10,8 @@ type R<T> = Result<T, Error>;
 pub type Fid = [u8; 16];
 pub const FHDR: usize = 65;
 pub const FRAG: usize = 16384;
+#[path = "migr_host.rs"]
+mod migr_host;
 pub const CHUNK: u64 = 65536;
 const MAX_MSG: usize = 65536;
 
@@ -144,6 +146,11 @@ pub enum Req {
     BatchResolve { batch_id: Fid, root: Option<String>, decisions: Vec<(String, String)>, apply_all: Option<String> },
     BatchStatus { batch_id: Fid, cursor: Option<String> },
     BatchCancel(Fid),
+    /// Migração (057): abrir, páginas do manifesto, arquivo para o staging e troca final.
+    MigrOpen { migration_id: Fid, root: String },
+    MigrEntries { migration_id: Fid, entries: Vec<(String, u64, [u8; 32])> },
+    MigrUp { file_id: Fid, migration_id: Fid, rel: String, size: u64, sha256: [u8; 32], zstd: bool },
+    MigrCommit(Fid),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Control {
@@ -202,6 +209,24 @@ pub fn parse_control(text: &str, connection_id: &str) -> R<Control> {
             if !valid_path(&path) || !valid_filename(name) { return Err(InvalidMessage); }
             Req::FsMkdir { path }
         }
+        "file_upload_init" if o.contains_key("migration_id") => {
+            fields(&["file_id", "migration_id", "rel_path", "size_bytes", "chunk_size", "total_chunks", "sha256"], &["encoding"])?;
+            let size = parse_u64(&o["size_bytes"])?;
+            let rel = s("rel_path")?.to_owned();
+            if !rel_ok(&rel) || o["chunk_size"].as_u64() != Some(CHUNK) || o["total_chunks"].as_u64() != Some(total_chunks(size)) || total_chunks(size) > u32::MAX as u64 { return Err(InvalidMessage); }
+            Req::MigrUp { file_id: id("file_id")?, migration_id: id("migration_id")?, rel, size, sha256: unhex(s("sha256")?).ok_or(InvalidMessage)?, zstd: zstd()? }
+        }
+        "migration_open" => { fields(&["migration_id", "root"], &[])?; let root = s("root")?.to_owned(); if !valid_path(&root) { return Err(InvalidMessage); } Req::MigrOpen { migration_id: id("migration_id")?, root } }
+        "migration_entries" => {
+            fields(&["migration_id", "entries"], &[])?;
+            let a = o["entries"].as_array().filter(|a| a.len() <= 1000).ok_or(InvalidMessage)?;
+            let entries = a.iter().map(|e| {
+                let rel = e["rel_path"].as_str().filter(|r| rel_ok(r)).ok_or(InvalidMessage)?.to_owned();
+                Ok((rel, parse_u64(&e["size_bytes"])?, e["sha256"].as_str().and_then(unhex).ok_or(InvalidMessage)?))
+            }).collect::<R<_>>()?;
+            Req::MigrEntries { migration_id: id("migration_id")?, entries }
+        }
+        "migration_commit" => { fields(&["migration_id"], &[])?; Req::MigrCommit(id("migration_id")?) }
         "file_upload_init" => {
             let batch = o.contains_key("batch_id");
             if batch { fields(&["file_id", "batch_id", "rel_path", "size_bytes", "chunk_size", "total_chunks", "sha256"], &["session_id"])?; }
@@ -605,13 +630,15 @@ pub struct Files {
     cursors: HashMap<String, (Option<PathBuf>, usize, u64)>,
     /// Cancelados/pausados: (conexão, último tráfego); frames em trânsito ignorados por `cancel_grace_ms` (§8).
     gone: HashMap<Fid, (ConnId, u64)>,
+    /// Migrações abertas (057).
+    m: HashMap<Fid, migr_host::Mig>,
 }
 impl Files {
     pub fn data_dir(&self) -> &Path { &self.data_dir }
     /// Varre o staging (§5): manifesto ilegível ou versão desconhecida → pasta descartada; temporários órfãos listados removidos.
     pub fn open(data_dir: &Path, lim: Limits, env: Env, now: u64) -> Files {
         let (unz_tx, unz_rx) = mpsc::channel();
-        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), unz: HashMap::new(), unz_tx, unz_rx, cursors: HashMap::new(), gone: HashMap::new() };
+        let mut f = Files { data_dir: data_dir.into(), lim, env, t: HashMap::new(), b: HashMap::new(), unz: HashMap::new(), unz_tx, unz_rx, cursors: HashMap::new(), gone: HashMap::new(), m: HashMap::new() };
         let root = data_dir.join("staging");
         let _ = fs::create_dir_all(&root);
         for e in fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -689,6 +716,10 @@ impl Files {
             Req::BatchDownloadInit { batch_id, path, cursor } => self.batch_down_init(conn, pk, batch_id, &path, cursor, now).map(|v| (v, vec![])),
             Req::BatchResolve { batch_id, root, decisions, apply_all } => self.batch_resolve(pk, batch_id, root, decisions, apply_all, now).map(|v| (v, vec![])),
             Req::BatchStatus { batch_id, cursor } => self.batch_status(conn, pk, batch_id, cursor).map(|v| (v, vec![])),
+            Req::MigrOpen { migration_id, root } => self.migr_open(pk, migration_id, &root).map(|v| (v, vec![])),
+            Req::MigrEntries { migration_id, entries } => self.migr_entries(pk, migration_id, entries).map(|v| (v, vec![])),
+            Req::MigrUp { file_id, migration_id, rel, size, sha256, zstd } => self.migr_up(conn, pk, file_id, migration_id, &rel, size, sha256, zstd, now),
+            Req::MigrCommit(mid) => self.migr_commit(pk, mid).map(|v| (v, vec![])),
             Req::BatchCancel(bid) => match self.b.get(&bid) {
                 Some(b) if b.owner == *pk => { self.batch_delete(&bid, now); Ok((json!({"type":"batch_cancel_ok","batch_id":uuid_str(&bid)}), vec![])) }
                 _ => Err(NotFound),
@@ -1298,20 +1329,20 @@ mod tests {
 
     const CID: &str = "9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d";
     const RID: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
-    const PK: Pk = [7; 32];
-    const NOW: u64 = 1_000_000;
+    pub(super) const PK: Pk = [7; 32];
+    pub(super) const NOW: u64 = 1_000_000;
     static N: AtomicU64 = AtomicU64::new(1);
 
     /// Pasta temporária única, apagada no drop.
-    struct Tmp(PathBuf);
+    pub(super) struct Tmp(pub(super) PathBuf);
     impl Drop for Tmp { fn drop(&mut self) { rm(&self.0); } }
-    fn tmp() -> Tmp {
+    pub(super) fn tmp() -> Tmp {
         let p = std::env::temp_dir().join(format!("livecmd-files-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
         fs::create_dir_all(p.join("dst")).unwrap();
         Tmp(canon(p).unwrap())
     }
-    fn new_fid() -> Fid { uuid_v4_lower(&format!("00000000-0000-4000-8000-{:012x}", N.fetch_add(1, Relaxed))).unwrap() }
-    fn files(d: &Tmp) -> Files { Files::open(&d.0.join("data"), Limits::default(), Env::default(), NOW) }
+    pub(super) fn new_fid() -> Fid { uuid_v4_lower(&format!("00000000-0000-4000-8000-{:012x}", N.fetch_add(1, Relaxed))).unwrap() }
+    pub(super) fn files(d: &Tmp) -> Files { Files::open(&d.0.join("data"), Limits::default(), Env::default(), NOW) }
     fn ctl(mut v: Value) -> String { v["v"] = 1.into(); v["connection_id"] = CID.into(); v["request_id"] = RID.into(); v.to_string() }
     fn req(f: &mut Files, conn: ConnId, pk: &Pk, v: Value, now: u64) -> (Value, Vec<Value>) {
         let Control::Request { req, .. } = parse_control(&ctl(v), CID).unwrap() else { panic!() };
@@ -1321,8 +1352,8 @@ mod tests {
         req(f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(fid),"session_id":null,"filename":name,"target_dir":dir.to_str(),
             "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(data)),"overwrite":overwrite}), NOW)
     }
-    fn piece(data: &[u8], i: u32) -> &[u8] { let a = i as usize * CHUNK as usize; &data[a..(a + CHUNK as usize).min(data.len())] }
-    fn send(f: &mut Files, fid: Fid, i: u32, chunk: &[u8], now: u64) -> R<Vec<Value>> {
+    pub(super) fn piece(data: &[u8], i: u32) -> &[u8] { let a = i as usize * CHUNK as usize; &data[a..(a + CHUNK as usize).min(data.len())] }
+    pub(super) fn send(f: &mut Files, fid: Fid, i: u32, chunk: &[u8], now: u64) -> R<Vec<Value>> {
         let mut out = vec![];
         for b in frags(fid, i, chunk) { out.extend(f.on_frame(1, &b, now)?); }
         Ok(out)
@@ -1860,7 +1891,7 @@ mod tests {
         req(f, 1, &PK, json!({"type":"file_upload_init","file_id":uuid_str(fid),"batch_id":uuid_str(bid),"rel_path":rel,
             "size_bytes":data.len().to_string(),"chunk_size":65536,"total_chunks":total_chunks(data.len() as u64),"sha256":hex(&sha(data))}), NOW).0
     }
-    fn parse(v: Value) -> R<Control> { parse_control(&ctl(v), CID) }
+    pub(super) fn parse(v: Value) -> R<Control> { parse_control(&ctl(v), CID) }
 
     #[test] fn a10_folder_upload_tree_and_empty_dirs() {
         let d = tmp();
