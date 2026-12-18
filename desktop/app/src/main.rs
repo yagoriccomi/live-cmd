@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agents;
+mod agente_app;
 mod clip;
 mod daemon;
 mod hist;
@@ -540,6 +541,8 @@ fn main() {
             let h = a.handle().clone();
             svc.watch(move |ev: &str, v: Value| {
                 if ev == "appearance" && let Some(o) = v["opacity"].as_u64() { for w in h.webview_windows().values() { sys::window_opacity(w, o as u8); } }
+                // 073: ação do agente roda aqui, com ou sem janela aberta.
+                if ev == "agent-app" { return agente_app::on_event(&h, v); }
                 let _ = h.emit(ev, v);
             });
             a.manage(App { svc, data_dir: dir, settings: Mutex::new(s), link: Mutex::new(None) });
