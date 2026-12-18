@@ -177,6 +177,7 @@ mod tests {
 
     /// `rel_path` com `..` ou link no staging/raiz: recusado, nada escrito fora.
     #[test] fn caminho_do_par_nao_escapa() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
         let d = tmp();
         let mut f = files(&d);
         let dst = d.0.join("dst");
@@ -208,6 +209,7 @@ mod tests {
 
     /// I1. Ida completa: mesmos arquivos e SHAs; `git status` e HEAD iguais.
     #[test] fn i1_ida_completa() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
         let d = tmp();
         let mut f = files(&d);
         let (src, dst) = (d.0.join("a"), d.0.join("b"));
@@ -226,6 +228,7 @@ mod tests {
 
     /// I2. Volta com destino alterado: o arquivo do destino vai ao backup e o relatório traz o caminho.
     #[test] fn i2_volta_com_backup() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
         let d = tmp();
         let mut f = files(&d);
         let (src, dst) = (d.0.join("a"), d.0.join("b"));
@@ -245,6 +248,7 @@ mod tests {
 
     /// I3. Queda no meio: a nova tentativa envia só os chunks que faltam; sem aprovação, a retomada é negada.
     #[test] fn i3_retomada_envia_so_o_que_falta() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
         let d = tmp();
         let mut f = files(&d);
         let (src, dst) = (d.0.join("a"), d.0.join("b"));
@@ -279,6 +283,7 @@ mod tests {
 
     /// I4. Arquivo mudou na origem durante a cópia: o commit falha e a raiz do destino fica intacta.
     #[test] fn i4_origem_mudou_raiz_intacta() {
+        let _heavy = crate::tests::HEAVY.blocking_lock(); // lança git/cmd: não disputar com os testes de pipe
         let d = tmp();
         let mut f = files(&d);
         let (src, dst) = (d.0.join("a"), d.0.join("b"));
