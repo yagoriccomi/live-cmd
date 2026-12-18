@@ -3118,6 +3118,8 @@ a=max-message-size:1024
     /// (Host 0.1.8 responde NOT_FOUND para esta sessão: ver `extras::CAPS_PROBE` e a fixture C3.)
     #[tokio::test]
     async fn caps_probe_responde_sem_derrubar() {
+        // `remote_raw_without_zstd_cap` desliga `zstd` em `caps_ok` (global) sob HEAVY.
+        let _heavy = HEAVY.lock().await;
         let (host, _, _tmp) = store("caps");
         let otk = host.issue_otk(Instant::now()).unwrap();
         let (pc, l) = loopback(host.clone(), false).await.unwrap();
