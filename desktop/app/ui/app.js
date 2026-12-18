@@ -251,17 +251,30 @@ async function loadSettings() {
   $("cfg-sb").textContent = Number(s.scrollback).toLocaleString("pt-BR");
   themePicked();
   checkUpdate(true);
+  loadProfiles(s);
+  window.loadAgentSettings?.();
+}
+
+let profilesLoaded = false;
+async function loadProfiles(s) {
+  if (profilesLoaded) return;
+  profilesLoaded = true;
   $("prof-err").hidden = s.profiles_error_line == null;
   if (s.profiles_error_line != null) $("prof-err").firstElementChild.textContent = `O arquivo profiles.json tem um erro na linha ${s.profiles_error_line}. Os perfis padrão estão em uso.`;
   $("prof-default").hidden = !!s.profiles;
-  const ed = await invoke("get_profiles").catch(() => ({ profiles: null, shells: [] }));
+  const ed = await invoke("get_profiles").catch(() => null);
+  if (!ed) {
+    profilesLoaded = false;
+    $("prof-msg").textContent = "Não foi possível carregar os perfis. Reabra Configurações para tentar novamente.";
+    return;
+  }
   $("prof-shells").replaceChildren(...ed.shells.map((sh) => { const o = document.createElement("option"); o.value = sh.command; o.label = sh.label; return o; }));
   // Sem arquivo: começa com os shells detectados como sugestão (só grava ao salvar).
   const list = ed.profiles || ed.shells.map((sh) => ({ label: sh.label, command: sh.command }));
   $("prof-body").replaceChildren(...list.map(profRow));
   $("prof-table").hidden = false;
   $("prof-msg").textContent = "";
-  window.loadAgentSettings?.();
+  $("prof-add").disabled = false;
 }
 
 // ---------- Editor de perfis (F4) ----------
@@ -274,30 +287,29 @@ function profRow(p = { label: "", command: "" }) {
   const n = document.createElement("input"); n.type = "text"; n.maxLength = 40; n.value = p.label; n.setAttribute("aria-label", "Nome do perfil"); n.className = "p-label";
   const c = document.createElement("input"); c.type = "text"; c.value = p.command; c.setAttribute("aria-label", "Comando"); c.className = "mono p-cmd"; c.spellcheck = false; c.setAttribute("list", "prof-shells");
   const rm = document.createElement("button"); rm.type = "button"; rm.textContent = "Remover";
-  rm.onclick = () => { const next = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); (next?.querySelector("input") || $("prof-add")).focus(); };
+  rm.onclick = () => { const next = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); saveProfiles(); (next?.querySelector("input") || $("prof-add")).focus(); };
   rm.setAttribute("aria-label", "Remover perfil " + (p.label || "novo"));
   tr.append(cell(null, n), cell(null, c), cell(null, rm));
   return tr;
 }
-$("prof-add").onclick = () => { const tr = profRow(); $("prof-body").append(tr); tr.querySelector("input").focus(); };
-$("prof-save").onclick = async () => {
+$("prof-add").disabled = true;
+$("prof-add").onclick = () => { const tr = profRow(); $("prof-body").append(tr); saveProfiles(); tr.querySelector("input").focus(); };
+const saveProfiles = autosave($("prof-msg"), async () => {
   const bad = /[\u0000-\u001f\u007f-\u009f]/;
   const rows = [...$("prof-body").rows];
   const profiles = rows.map((tr) => ({ profile_id: tr.dataset.id, osc: !!tr.dataset.osc, label: tr.querySelector(".p-label").value.trim(), command: tr.querySelector(".p-cmd").value.trim() }));
   const wrong = profiles.findIndex((p) => !p.label || [...p.label].length > 40 || !p.command || bad.test(p.label + p.command));
-  $("prof-e").hidden = wrong < 0 && profiles.length > 0;
-  $("prof-msg").textContent = "";
-  if (!$("prof-e").hidden) { (rows[wrong]?.querySelector("input") || $("prof-add")).focus(); return; }
-  try {
-    const saved = await invoke("save_profiles", { profiles });
-    $("prof-body").replaceChildren(...saved.map(profRow));
-    $("prof-default").hidden = true; $("prof-err").hidden = true;
-    $("prof-msg").textContent = "Perfis salvos. Valem para os próximos terminais.";
-    window.setLocalProfiles?.(saved);
-    // O host reinicia para reler os perfis: atualiza o menu "+ Nova sessão" quando ele voltar.
-    for (const ms of [1500, 4000]) setTimeout(() => window.refresh?.("local"), ms);
-  } catch { $("prof-e").hidden = false; }
-};
+  if (!profiles.length) return "Adicione pelo menos um perfil para salvar.";
+  if (wrong >= 0) return "Preencha nome e comando válidos para salvar os perfis.";
+  const saved = await invoke("save_profiles", { profiles });
+  saved.forEach((p, i) => { rows[i].dataset.id = p.profile_id; });
+  $("prof-default").hidden = true; $("prof-err").hidden = true;
+  window.setLocalProfiles?.(saved);
+  // O host reinicia para reler os perfis: atualiza o menu "+ Nova sessão" quando ele voltar.
+  for (const ms of [1500, 4000]) setTimeout(() => window.refresh?.("local"), ms);
+  return "Perfis salvos. Valem para os próximos terminais.";
+});
+$("prof-body").addEventListener("change", saveProfiles);
 
 // Faixas de tamanho da transferência (032).
 invoke("get_xfer_tiers").then(t => { $("xt-small").value = t.small_mb; $("xt-medium").value = t.medium_mb; $("xt-rate").value = t.rate_kbps; }).catch(() => {});

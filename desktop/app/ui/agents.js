@@ -122,7 +122,7 @@
     const v = el("input"); v.type = "text"; v.className = "mono opt-val"; v.spellcheck = false; v.placeholder = "--model opus"; v.value = o.value || ""; v.setAttribute("aria-label", "Comando extra");
     const l = el("input"); l.type = "text"; l.maxLength = 120; l.className = "opt-lbl"; l.placeholder = "Descrição"; l.value = o.label || ""; l.setAttribute("aria-label", "Descrição do comando");
     const rm = el("button", null, "Remover"); rm.type = "button"; rm.setAttribute("aria-label", "Remover comando " + (o.value || "novo"));
-    rm.onclick = () => { const next = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); onCount(); next?.querySelector("input")?.focus(); };
+    rm.onclick = () => { const next = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); onCount(); saveAgents(); next?.querySelector("input")?.focus(); };
     tr.append(td(v), td(l), td(rm));
     return tr;
   }
@@ -145,7 +145,7 @@
     const tog = el("button", null, ""); tog.type = "button"; tog.setAttribute("aria-expanded", "false");
     const updCount = () => { tog.textContent = `Comandos (${optsBody.rows.length})`; };
     const rm = el("button", null, "Remover"); rm.type = "button"; rm.setAttribute("aria-label", "Remover agente " + (a.label || "novo"));
-    rm.onclick = () => { const next = det.nextElementSibling || tr.previousElementSibling?.previousElementSibling; tr.remove(); det.remove(); (next?.querySelector("input") || $("ag-prof-add")).focus(); };
+    rm.onclick = () => { const next = det.nextElementSibling || tr.previousElementSibling?.previousElementSibling; tr.remove(); det.remove(); saveAgents(); (next?.querySelector("input") || $("ag-prof-add")).focus(); };
     const acts = el("div", "ag-acts"); acts.append(tog, rm);
     tr.append(td(nameWrap), td(c), td(acts));
 
@@ -155,18 +155,23 @@
     const icoBox = el("span", "inline");
     const refreshIcons = () => { paintIco(); headIco.replaceChildren(a.id ? agentIcon(LOCAL, a.id) : el("span", "agent-ico", (n.value.trim() || "?")[0].toUpperCase())); };
     const headIco = el("span", "inline");
-    if (a.id) {
-      const bImg = el("button", null, "Trocar imagem"); bImg.type = "button"; bImg.setAttribute("aria-label", `Trocar imagem de ${a.label}`);
-      bImg.onclick = () => pickAgentIcon(LOCAL, a.id, refreshIcons);
-      const bRmImg = el("button", null, "Remover imagem"); bRmImg.type = "button"; bRmImg.setAttribute("aria-label", `Remover imagem de ${a.label}`);
-      bRmImg.onclick = () => setAgentIcon(LOCAL, a.id, null, refreshIcons);
-      icoBox.append(el("span", "muted small", "Ícone:"), headIco, bImg, bRmImg);
-    } else {
-      icoBox.append(el("span", "muted small", "Salve o agente para personalizar o ícone."));
-    }
-    refreshIcons();
+    tr.setAgentId = (id) => {
+      a.id = tr.dataset.id = id;
+      icoBox.replaceChildren();
+      if (id) {
+        const bImg = el("button", null, "Trocar imagem"); bImg.type = "button"; bImg.setAttribute("aria-label", `Trocar imagem de ${a.label}`);
+        bImg.onclick = () => pickAgentIcon(LOCAL, a.id, refreshIcons);
+        const bRmImg = el("button", null, "Remover imagem"); bRmImg.type = "button"; bRmImg.setAttribute("aria-label", `Remover imagem de ${a.label}`);
+        bRmImg.onclick = () => setAgentIcon(LOCAL, a.id, null, refreshIcons);
+        icoBox.append(el("span", "muted small", "Ícone:"), headIco, bImg, bRmImg);
+        } else {
+        icoBox.append(el("span", "muted small", "Salve o agente para personalizar o ícone."));
+      }
+      refreshIcons();
+    };
+    tr.setAgentId(a.id || "");
     const addOpt = el("button", null, "+ Adicionar comando"); addOpt.type = "button";
-    addOpt.onclick = () => { const r = optRow({ value: "", label: "" }, updCount); optsBody.append(r); updCount(); r.querySelector("input").focus(); };
+    addOpt.onclick = () => { const r = optRow({ value: "", label: "" }, updCount); optsBody.append(r); updCount(); saveAgents(); r.querySelector("input").focus(); };
     head.append(icoBox, addOpt);
 
     const ot = el("table", "ag-opts-table");
@@ -189,8 +194,17 @@
     $("ag-prof-table").hidden = false;
   }
 
+  let agentsLoaded = false;
   async function loadAgCfg() {
-    const ed = await invoke("get_agent_profiles").catch(() => ({ agents: null, defaults: [], error_line: null }));
+    if (agentsLoaded) return;
+    agentsLoaded = true;
+    const ed = await invoke("get_agent_profiles").catch(() => null);
+    if (!ed) {
+      agentsLoaded = false;
+      $("ag-prof-msg").textContent = "Não foi possível carregar os agentes. Reabra Configurações para tentar novamente.";
+      return;
+    }
+    $("ag-prof-add").disabled = false;
     $("ag-prof-err").hidden = ed.error_line == null;
     if (ed.error_line != null) $("ag-prof-err").firstElementChild.textContent = `O arquivo agent-profiles.json tem um erro na linha ${ed.error_line}. Os agentes padrão estão em uso.`;
     $("ag-prof-default").hidden = !!ed.agents;
@@ -201,42 +215,40 @@
     $("ag-prof-msg").textContent = "";
   }
   if ($("ag-prof-add")) {
+    $("ag-prof-add").disabled = true;
     $("ag-prof-add").onclick = () => {
       const [tr, det] = agRows();
       $("ag-prof-body").append(tr, det);
+      saveAgents();
       tr.querySelector("input").focus();
     };
   }
-  if ($("ag-prof-save")) {
-    $("ag-prof-save").onclick = async () => {
-      const badCtl = /[\u0000-\u001f\u007f-\u009f]/;
-      const okCmd = /^[A-Za-z0-9 ._=/:\-,\\"']+$/;
-      const okArg = /^[A-Za-z0-9 ._=/:\-,]+$/;
-      const items = [...$("ag-prof-body").querySelectorAll("tr.ag-item")];
-      const agents = items.map((tr) => {
-        const det = tr.nextElementSibling;
-        const options = [...det.querySelectorAll("tbody tr")].map((r) => ({
-          value: r.querySelector(".opt-val").value.trim(),
-          label: r.querySelector(".opt-lbl").value.trim(),
-        })).filter((o) => o.value || o.label);
-        return { id: tr.dataset.id, label: tr.querySelector(".p-label").value.trim(), command: tr.querySelector(".p-cmd").value.trim(), options };
-      });
-      const badOpt = (o) => !o.value || o.value.length > 512 || !okArg.test(o.value) || [...o.label].length > 120 || badCtl.test(o.label);
-      const wrong = agents.findIndex((a) => !a.label || [...a.label].length > 40 || badCtl.test(a.label) || !a.command || a.command.length > 256 || !okCmd.test(a.command) || a.options.some(badOpt));
-      $("ag-prof-e").hidden = wrong < 0;
-      $("ag-prof-msg").textContent = "";
-      if (wrong >= 0) { items[wrong]?.querySelector("input")?.focus(); return; }
-      try {
-        const saved = await invoke("save_agent_profiles", { agents });
-        syncAgentNames(saved);
-        window.setLocalAgents?.(saved);
-        renderAgTable(saved);
-        $("ag-prof-default").hidden = true; $("ag-prof-err").hidden = true;
-        $("ag-prof-msg").textContent = "Agentes salvos. Menu \"+ Nova sessão\" atualizado.";
-        window.refresh?.(LOCAL);
-      } catch { $("ag-prof-e").hidden = false; }
-    };
-  }
+  const saveAgents = autosave($("ag-prof-msg"), async () => {
+    const badCtl = /[\u0000-\u001f\u007f-\u009f]/;
+    const okCmd = /^[A-Za-z0-9 ._=/:\-,\\"']+$/;
+    const okArg = /^[A-Za-z0-9 ._=/:\-,]+$/;
+    const items = [...$("ag-prof-body").querySelectorAll("tr.ag-item")];
+    const agents = items.map((tr) => {
+      const det = tr.nextElementSibling;
+      const options = [...det.querySelectorAll(".ag-opts-table > tbody > tr")].map((r) => ({
+        value: r.querySelector(".opt-val").value.trim(),
+        label: r.querySelector(".opt-lbl").value.trim(),
+      })).filter((o) => o.value || o.label);
+      return { id: tr.dataset.id, label: tr.querySelector(".p-label").value.trim(), command: tr.querySelector(".p-cmd").value.trim(), options };
+    });
+    const badOpt = (o) => !o.value || o.value.length > 512 || !okArg.test(o.value) || [...o.label].length > 120 || badCtl.test(o.label);
+    const wrong = agents.findIndex((a) => !a.label || [...a.label].length > 40 || badCtl.test(a.label) || !a.command || a.command.length > 256 || !okCmd.test(a.command) || a.options.some(badOpt));
+    if (wrong >= 0) return "Preencha nomes e comandos válidos para salvar os agentes.";
+    const saved = await invoke("save_agent_profiles", { agents });
+    syncAgentNames(saved);
+    window.setLocalAgents?.(saved);
+    saved.forEach((a, i) => { if (items[i].dataset.id !== a.id) items[i].setAgentId(a.id); });
+    $("ag-prof-default").hidden = true; $("ag-prof-err").hidden = true;
+    const message = "Agentes salvos. Menu \"+ Nova sessão\" atualizado.";
+    window.refresh?.(LOCAL);
+    return message;
+  });
+  $("ag-prof-body").addEventListener("change", saveAgents);
   window.loadAgentSettings = loadAgCfg;
   setTimeout(loadAgCfg); // AGENT_NAME é declarado mais abaixo no arquivo
 
