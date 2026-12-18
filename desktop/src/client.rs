@@ -927,6 +927,35 @@ mod tests {
         assert_eq!(ipc::probe_agent(&ep, "teste").unwrap_err(), ipc::Fail::Agent("CONTROL_OFF".into()), "Cortar desliga a chave");
         drop(a);
 
+        // "Cortar" no meio de um "fechar" à espera: o pedido some do app e a tentativa fica no registro.
+        let (etx, erx) = std::sync::mpsc::channel();
+        sc.watch(move |ev, v| if ev == "agent-confirm-end" { let _ = etx.send(v); });
+        std::thread::sleep(Duration::from_millis(300));
+        sc.rpc("agent_key", json!({"on":true})).unwrap();
+        let alvo = ipc::AgentConn::connect(&ep, "teste", || {}).unwrap().call("criar_sessao", &json!({"nome":"cortada"})).unwrap()["sessao"].as_str().unwrap().to_owned();
+        let esperando = { let ep = ep.clone(); let alvo = alvo.clone(); std::thread::spawn(move || ipc::AgentConn::connect(&ep, "teste", || {}).unwrap().call("fechar", &json!({"sessao":alvo}))) };
+        let pedido = prx.recv_timeout(Duration::from_secs(5)).expect("pedido de confirmação no app");
+        sc.rpc("agent_cut", json!({})).unwrap();
+        assert_eq!(erx.recv_timeout(Duration::from_secs(1)).expect("pedido fechado no app")["id"], pedido["id"]);
+        assert_eq!(esperando.join().unwrap().unwrap_err(), "NOT_CONNECTED");
+        assert!(viva(&alvo).is_some(), "corte não fecha");
+        let reg = sc.rpc("agent_log", json!({})).unwrap();
+        assert!(reg.as_array().unwrap().iter().any(|l| l["ferramenta"] == "fechar" && l["resultado"] == "CUT" && l["sessao"] == alvo.as_str()), "{reg}");
+
+        // Desligar a chave nas Configurações derruba quem já está conectado.
+        sc.rpc("agent_key", json!({"on":true})).unwrap();
+        let (dtx, drx) = std::sync::mpsc::channel();
+        let _ligado = ipc::AgentConn::connect(&ep, "teste", move || { let _ = dtx.send(()); }).unwrap();
+        sc.rpc("agent_key", json!({"on":false})).unwrap();
+        drx.recv_timeout(Duration::from_secs(1)).expect("desligar a chave derruba o agente");
+
+        // Chave vencida com o agente conectado: o próximo pedido é recusado.
+        sc.rpc("agent_key", json!({"on":true})).unwrap();
+        let mut velho = ipc::AgentConn::connect(&ep, "teste", || {}).unwrap();
+        std::fs::write(dir.join("agent.json"), r#"{"on":true,"until_ms":1}"#).unwrap();
+        assert_eq!(velho.call("listar_sessoes", &json!({})).unwrap_err(), "CONTROL_OFF");
+        c.request(json!({"type":"session_close","session_id":alvo})).unwrap();
+
         c.request(json!({"type":"session_close","session_id":sid})).unwrap();
         sc.shutdown().unwrap();
         t.join().unwrap();

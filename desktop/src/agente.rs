@@ -94,25 +94,37 @@ pub static PRAZO_CONFIRMA_MS: AtomicU64 = AtomicU64::new(120_000);
 static PEDIDO: AtomicU64 = AtomicU64::new(0);
 static PENDENTES: Mutex<Option<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>> = Mutex::new(None);
 
+/// Fecha o pedido no app mesmo quando o "Cortar" descarta a espera no meio.
+struct Pedido<'a> { id: u64, ev: &'a ipc::Events }
+impl Drop for Pedido<'_> {
+    fn drop(&mut self) {
+        PENDENTES.lock().unwrap().get_or_insert_default().remove(&self.id);
+        self.ev.send("agent-confirm-end", json!({"id": self.id}));
+    }
+}
+
 /// Pede confirmação ao app (`agent-confirm`) e espera "Permitir", "Recusar" ou o prazo.
 async fn confirmar(ev: &ipc::Events, dados: Value) -> bool {
-    let id = PEDIDO.fetch_add(1, Relaxed) + 1;
+    let p = Pedido { id: PEDIDO.fetch_add(1, Relaxed) + 1, ev };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    PENDENTES.lock().unwrap().get_or_insert_default().insert(id, tx);
+    PENDENTES.lock().unwrap().get_or_insert_default().insert(p.id, tx);
     let mut d = dados;
-    d["id"] = id.into();
+    d["id"] = p.id.into();
     ev.send("agent-confirm", d);
-    let ok = matches!(tokio::time::timeout(std::time::Duration::from_millis(PRAZO_CONFIRMA_MS.load(Relaxed)), rx).await, Ok(Ok(true)));
-    PENDENTES.lock().unwrap().get_or_insert_default().remove(&id);
-    ev.send("agent-confirm-end", json!({"id": id}));
-    ok
+    matches!(tokio::time::timeout(std::time::Duration::from_millis(PRAZO_CONFIRMA_MS.load(Relaxed)), rx).await, Ok(Ok(true)))
 }
+
+fn derrubar_agentes() { for c in CONECTADOS.lock().unwrap().iter() { c.2.notify_one(); } }
 
 /// RPCs `agent_*` do app (conexão comum, nunca a do agente).
 pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
     match op {
         "agent_key" => match args["on"].as_bool() {
-            Some(on) => Chave::gravar(&dir(), on, now_ms()),
+            Some(on) => {
+                // Desligar nas Configurações derruba quem já está conectado, como o "Cortar".
+                if !on { derrubar_agentes(); }
+                Chave::gravar(&dir(), on, now_ms())
+            }
             None => Ok(Chave::carregar(&dir())),
         }.map(|c| json!(c)),
         "agent_answer" => {
@@ -123,7 +135,7 @@ pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
         "agent_log" => Ok(json!(ler_registro(args["n"].as_u64().unwrap_or(200) as usize))),
         // Cortar: derruba todos os agentes já e desliga a chave (o conector não reconecta sozinho).
         "agent_cut" => {
-            for c in CONECTADOS.lock().unwrap().iter() { c.2.notify_one(); }
+            derrubar_agentes();
             Chave::gravar(&dir(), false, now_ms()).map(|c| json!(c))
         }
         _ => Err("INVALID_MESSAGE".into()),
@@ -142,7 +154,17 @@ pub(crate) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(mut r: R,
         let v = tokio::select! { m = ipc::read_msg(&mut r) => match m { Ok(Msg::Json(v)) => v, Ok(_) => continue, Err(_) => break }, _ = corte.notified() => break };
         if v["t"] != "tool" { continue; }
         let name = v["name"].as_str().unwrap_or("");
-        let res = tokio::select! { x = ferramenta(name, &v["args"], c.clone(), &cx) => x, _ = corte.notified() => break };
+        // A chave vence (12 h) com o agente conectado: recusa o pedido e derruba a conexão.
+        if !Chave::carregar(&dir()).aceita(now_ms()) {
+            let res = Err("CONTROL_OFF".to_owned());
+            registrar(&cx, name, &v["args"], &res);
+            let _ = w.write_all(&ipc::pack_json(&json!({"t":"tool","id":v["id"],"err":"CONTROL_OFF"}))).await;
+            break;
+        }
+        let res = tokio::select! {
+            x = ferramenta(name, &v["args"], c.clone(), &cx) => x,
+            _ = corte.notified() => { registrar(&cx, name, &v["args"], &Err("CUT".into())); break }
+        };
         registrar(&cx, name, &v["args"], &res);
         let m = match res { Ok(ok) => json!({"t":"tool","id":v["id"],"ok":ok}), Err(e) => json!({"t":"tool","id":v["id"],"err":e}) };
         if w.write_all(&ipc::pack_json(&m)).await.is_err() { break; }
