@@ -493,10 +493,14 @@ impl Hub {
     }
     /// Frame `01` de qualquer cliente (remoto ou o terminal local): escreve no PTY e, se a entrada é nova
     /// (não é reenvio do mesmo `seq`), passa pelo histórico. Ponto único: nada é gravado duas vezes.
+    /// 071: quem pode digitar na sessão. Terminal de administrador: só conexão local e com autorização válida.
+    fn admin_digita(&self, conn: ConnId, sid: &Sid, now: u64) -> bool {
+        !self.admin.e_admin(sid) || (!self.peers.contains_key(&conn) && self.admin.entrada(sid, now / 1000))
+    }
     fn input(&mut self, conn: ConnId, sid: Sid, seq: u64, data: &[u8], now: u64) -> std::result::Result<Option<Value>, auth::Error> {
         // 071: terminal de administrador só aceita entrada local e com autorização válida (decisão 044 item 3).
         // Recusada: consome o `seq` sem escrever nem gravar histórico e avisa a conexão local.
-        if self.admin.e_admin(&sid) && (self.peers.contains_key(&conn) || !self.admin.entrada(&sid, now / 1000)) {
+        if !self.admin_digita(conn, &sid, now) {
             let r = self.s.input(conn, sid, seq, b"", now)?;
             if !self.peers.contains_key(&conn) { self.deliver([(conn, Out::Ctl(json!({"type":"admin_locked","session_id":proto::uuid_str(&sid)})))]); }
             return Ok(r);
@@ -648,7 +652,7 @@ impl Hub {
             }
             Req::Extra(r) => {
                 if matches!(r, extras::Req::AgentList { ext: true }) { self.waiting_subs.insert(conn); }
-                self.extra(r, now)?
+                self.extra(conn, r, now)?
             }
             Req::Dirs(path) => json!({"type":"dir_list_ok","dirs":list_dirs(&path)}),
             Req::AdminUnlock(_) | Req::AdminStatus if self.peers.contains_key(&conn) => return Err(auth::Error::Unauthorized),
@@ -674,7 +678,7 @@ impl Hub {
     }
     fn layout_path(&self) -> Option<PathBuf> { self.store.as_ref().map(|p| p.with_file_name("layout.json")) }
     /// Telas do celular (`extras.rs`). Dados das fatias desktop vêm de `extras::provider()`.
-    fn extra(&mut self, r: extras::Req, now: u64) -> std::result::Result<Value, auth::Error> {
+    fn extra(&mut self, conn: ConnId, r: extras::Req, now: u64) -> std::result::Result<Value, auth::Error> {
         use extras::Req as X;
         let p = extras::provider();
         // Agente retomado: o perfil gravado, se ainda existe; senão o primeiro (como a tela desktop).
@@ -778,6 +782,7 @@ impl Hub {
             X::AgentIconSet { agent, image } => { p.agent_icon_save(&agent, image.as_deref()).map_err(|c| extras::code(&c))?; extras::empty_ok("agent_icon_set_ok") }
             X::HistoryRun { entry_id, session_id } => {
                 if self.s.size(&session_id).is_none() { return Err(auth::Error::NotFound); }
+                if !self.admin_digita(conn, &session_id, now) { return Err(auth::Error::Unauthorized); }
                 let cmd = p.history_command(&entry_id).ok_or(auth::Error::NotFound)?;
                 let data = format!("{cmd}\r");
                 self.s.type_in(&session_id, data.as_bytes());
@@ -1922,38 +1927,38 @@ TURN_TTL_S=21600
         extras::set_provider(Arc::new(P));
         let prof = |id: &str| (id.to_string(), Profile { label: "cmd".into(), command: "cmd.exe".into(), osc: false });
         let mut h = Hub { profiles: vec![prof("test-a"), prof("test-b")], ..Default::default() };
-        let v = h.extra(X::SshConnect { server_id: "s1".into(), cols: 80, rows: 24 }, now_ms()).unwrap();
+        let v = h.extra(0, X::SshConnect { server_id: "s1".into(), cols: 80, rows: 24 }, now_ms()).unwrap();
         let sid = auth::uuid_bytes(v["session_id"].as_str().unwrap()).unwrap();
         assert_eq!((h.ssh.get(&sid).map(|t| t.port), h.prof.get(&sid).map(String::as_str)), (Some(1), Some(SSH_PROFILE)));
-        assert!(matches!(h.extra(X::SshConnect { server_id: "bad".into(), cols: 80, rows: 24 }, now_ms()), Err(auth::Error::InvalidMessage)), "destino inválido não abre");
-        assert!(matches!(h.extra(X::SshConnect { server_id: "x".into(), cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)));
-        let v = h.extra(X::AgentResume { session_id: [0x6b; 16], cols: 80, rows: 24 }, now_ms()).unwrap();
+        assert!(matches!(h.extra(0, X::SshConnect { server_id: "bad".into(), cols: 80, rows: 24 }, now_ms()), Err(auth::Error::InvalidMessage)), "destino inválido não abre");
+        assert!(matches!(h.extra(0, X::SshConnect { server_id: "x".into(), cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)));
+        let v = h.extra(0, X::AgentResume { session_id: [0x6b; 16], cols: 80, rows: 24 }, now_ms()).unwrap();
         assert_eq!(v["session_id"], proto::uuid_str(&[0x6b; 16]));
         assert_eq!(h.prof.get(&[0x6b; 16]).map(String::as_str), Some("test-b"), "perfil gravado, não o primeiro");
-        assert!(matches!(h.extra(X::AgentResume { session_id: [0x6c; 16], cols: 80, rows: 24 }, now_ms()), Err(auth::Error::InvalidMessage)), "args do disco com metacaractere");
+        assert!(matches!(h.extra(0, X::AgentResume { session_id: [0x6c; 16], cols: 80, rows: 24 }, now_ms()), Err(auth::Error::InvalidMessage)), "args do disco com metacaractere");
         assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == [0x6b; 16]), "retomar pelo celular grava no registro");
         // Nova sessão de agente pelo celular: primeiro perfil, rótulo `<pasta>` (sem nome do agente), registrada no provedor.
         let dir = std::env::temp_dir().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-        let v = h.extra(X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(dir.clone()), label: None, cols: 80, rows: 24 }, now_ms()).unwrap();
+        let v = h.extra(0, X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(dir.clone()), label: None, cols: 80, rows: 24 }, now_ms()).unwrap();
         let created = auth::uuid_bytes(v["session_id"].as_str().unwrap()).unwrap();
         assert_eq!(h.prof.get(&created).map(String::as_str), Some("test-a"));
         let folder = dir.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap().to_owned();
         assert!(STARTED.lock().unwrap().iter().any(|x| x.0 == created && x.1 == "codex" && x.2 == folder));
-        assert!(matches!(h.extra(X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(r"C:\nao\existe\x".into()), label: None, cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)));
+        assert!(matches!(h.extra(0, X::AgentCreate { agent: "codex".into(), args: String::new(), cwd: Some(r"C:\nao\existe\x".into()), label: None, cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)));
         // Remover: fecha o terminal e tira do registro.
-        h.extra(X::AgentRemove { session_id: created }, now_ms()).unwrap();
+        h.extra(0, X::AgentRemove { session_id: created }, now_ms()).unwrap();
         assert!(!STARTED.lock().unwrap().iter().any(|x| x.0 == created));
-        assert!(matches!(h.extra(X::AgentRemove { session_id: [0x7f; 16] }, now_ms()), Err(auth::Error::NotFound)));
+        assert!(matches!(h.extra(0, X::AgentRemove { session_id: [0x7f; 16] }, now_ms()), Err(auth::Error::NotFound)));
         // Cadastro SSH: erro do provedor vira o código do protocolo.
         let t = |user: &str| ssh::Ssh { user: user.into(), host: "h".into(), port: 22, key: None, ..Default::default() };
-        assert_eq!(h.extra(X::SshSave { server_id: None, label: "x".into(), target: t("u") }, now_ms()).unwrap()["server_id"], "novo-x");
-        assert!(matches!(h.extra(X::SshSave { server_id: None, label: "x".into(), target: t("cheio") }, now_ms()), Err(auth::Error::LimitExceeded)));
-        assert!(matches!(h.extra(X::SshSave { server_id: None, label: "x".into(), target: t("-oX") }, now_ms()), Err(auth::Error::InvalidMessage)));
+        assert_eq!(h.extra(0, X::SshSave { server_id: None, label: "x".into(), target: t("u") }, now_ms()).unwrap()["server_id"], "novo-x");
+        assert!(matches!(h.extra(0, X::SshSave { server_id: None, label: "x".into(), target: t("cheio") }, now_ms()), Err(auth::Error::LimitExceeded)));
+        assert!(matches!(h.extra(0, X::SshSave { server_id: None, label: "x".into(), target: t("-oX") }, now_ms()), Err(auth::Error::InvalidMessage)));
         // Sessão SSH aparece em `ssh_list`; reconectar uma viva só devolve o id.
-        let l = h.extra(X::SshList { ext: false }, now_ms()).unwrap();
+        let l = h.extra(0, X::SshList { ext: false }, now_ms()).unwrap();
         assert!(l["sessions"].as_array().unwrap().iter().any(|s| s["session_id"] == proto::uuid_str(&sid)));
-        assert_eq!(h.extra(X::SshReconnect { session_id: sid, cols: 80, rows: 24 }, now_ms()).unwrap()["session_id"], proto::uuid_str(&sid));
-        assert!(matches!(h.extra(X::SshReconnect { session_id: [0x6b; 16], cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)), "não é SSH");
+        assert_eq!(h.extra(0, X::SshReconnect { session_id: sid, cols: 80, rows: 24 }, now_ms()).unwrap()["session_id"], proto::uuid_str(&sid));
+        assert!(matches!(h.extra(0, X::SshReconnect { session_id: [0x6b; 16], cols: 80, rows: 24 }, now_ms()), Err(auth::Error::NotFound)), "não é SSH");
         let _ = h.s.close(sid);
         // Histórico: ponto comum do frame `01` (qualquer cliente) e do "Reexecutar"; reenvio não grava de novo; agente não grava.
         h.profiles.push(("test-osc".into(), Profile { label: "PowerShell".into(), command: "cmd.exe".into(), osc: true }));
@@ -1969,18 +1974,18 @@ TURN_TTL_S=21600
         assert_eq!((got[1].2.as_ref(), got[1].3.as_str()), (None, ""), "sem Enter não manda linha nem rótulo");
         h.input(9, [0x6b; 16], 1, b"oi\r", now_ms()).unwrap();
         assert!(mine([0x6b; 16]).is_empty(), "sessão de agente não grava");
-        h.extra(X::HistoryRun { entry_id: "h1".into(), session_id: plain }, now_ms()).unwrap();
+        h.extra(0, X::HistoryRun { entry_id: "h1".into(), session_id: plain }, now_ms()).unwrap();
         assert_eq!(mine(plain).last().map(|x| x.1.clone()), Some("echo de-novo\r".into()), "reexecutar pelo celular grava como no desktop");
         h.pty(plain, conpty::Ev::Output(b"\x1b]133;D;3\x07".to_vec()));
         assert!(DONE.lock().unwrap().contains(&(plain, Some(3))), "código de saída vai ao provedor");
         // Padrão do agente: o mesmo registro do provedor (o app grava em `agent-default.json`).
-        assert_eq!(h.extra(X::AgentDefaultGet, now_ms()).unwrap()["agent"], Value::Null);
+        assert_eq!(h.extra(0, X::AgentDefaultGet, now_ms()).unwrap()["agent"], Value::Null);
         let d = extras::AgentDefault { agent: "codex".into(), cwd: Some(r"C:\p".into()), args: "--full-auto".into() };
-        assert_eq!(h.extra(X::AgentDefaultSet(d), now_ms()).unwrap()["type"], "agent_default_set_ok");
-        let g = h.extra(X::AgentDefaultGet, now_ms()).unwrap();
+        assert_eq!(h.extra(0, X::AgentDefaultSet(d), now_ms()).unwrap()["type"], "agent_default_set_ok");
+        let g = h.extra(0, X::AgentDefaultGet, now_ms()).unwrap();
         assert_eq!((g["agent"].as_str(), g["cwd"].as_str(), g["args"].as_str()), (Some("codex"), Some(r"C:\p"), Some("--full-auto")));
         // Pastas: a mesma listagem do `dir_list`.
-        let f = h.extra(X::FolderList(String::new()), now_ms()).unwrap();
+        let f = h.extra(0, X::FolderList(String::new()), now_ms()).unwrap();
         assert!(f["dirs"].as_array().unwrap().iter().any(|d| d == "C:\\"), "{f}");
         assert_eq!(f, extras::folder_list_ok("", &list_dirs("")));
         let _ = h.s.close(plain);
@@ -2009,7 +2014,7 @@ TURN_TTL_S=21600
         assert_eq!((list[0]["state"].as_str(), list[0]["label"].as_str()), (Some("exited"), Some("srv")), "sem processo: não pede senha sozinho");
         let s = h.ssh_sessions();
         assert_eq!((s.len(), s[0].connected), (1, false));
-        h.extra(X::SshReconnect { session_id: sid, cols: 80, rows: 24 }, now_ms()).unwrap();
+        h.extra(0, X::SshReconnect { session_id: sid, cols: 80, rows: 24 }, now_ms()).unwrap();
         let list = h.s.list();
         assert_eq!((list[0]["state"].as_str(), list[0]["label"].as_str()), (Some("running"), Some("srv")), "mesmo id e rótulo");
         assert!(h.ssh_sessions()[0].connected);
@@ -3348,6 +3353,20 @@ mod admin_tests {
         assert!(fresh && h.input(REMOTO, sid, 1, b"dir\r", t).unwrap().is_some());
         assert!(!h.s.fresh(REMOTO, &sid, 1), "seq consumido");
         assert_eq!(h.request(REMOTO, [7; 32], Req::AdminStatus, t), Err(Unauthorized));
+        h.admin_reset();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn history_run_segue_a_regra_da_entrada() {
+        let (mut h, dir, b) = hub_admin("hist", true);
+        let t = now_ms();
+        let sid = criar(&mut h, LOCAL, Some(cod(&b, t)), t).unwrap();
+        let run = |h: &mut Hub, conn, now| h.request(conn, [7; 32], Req::Extra(extras::Req::HistoryRun { entry_id: "nao-existe".into(), session_id: sid }), now);
+        assert_eq!(run(&mut h, REMOTO, t), Err(Unauthorized), "remoto não digita no administrador");
+        assert_eq!(run(&mut h, LOCAL, t + totp::PRAZO_ADMIN * 1000), Err(Unauthorized), "autorização vencida");
+        // Local com autorização: passa da regra e cai no provedor (sem entrada `nao-existe`).
+        assert_eq!(run(&mut h, LOCAL, t), Err(NotFound));
         h.admin_reset();
         let _ = std::fs::remove_dir_all(dir);
     }
