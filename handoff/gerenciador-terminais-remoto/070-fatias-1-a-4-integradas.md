@@ -13,6 +13,13 @@ Integradas em `exec/fechamento-tickets-desktop` pelo merge `5537feb`, a partir d
 | `c5d6d74` | 4 | Registro diário (30 dias), barra "Agente conectado" e "Cortar" |
 | `4fdaa54` | — | Evidência no ticket e decisão do "Cortar" |
 
+Correções depois da verificação independente (FAIL na primeira, PASS em `5f699ca` e em `106fcc8`):
+
+| Commit | O quê |
+|---|---|
+| `5f699ca` | Chave conferida a cada pedido (vencida derruba); desligar nas Configurações derruba como o "Cortar"; "Cortar" com `fechar` à espera fecha o pedido no app (guard `Pedido`) e registra `CUT` |
+| `106fcc8` | `serve` lê o pipe numa tarefa própria: agente que sai com `fechar` à espera fecha o pedido e registra `GONE`; a chave é gravada em temporário e renomeada (sem janela vazia) |
+
 ## Arquivos tocados
 
 Novos: `desktop/src/agente.rs` (chave, confirmação, registro, corte), `desktop/src/bin/live-cmd-mcp.rs`, `desktop/app/ui/agente.js`, specs `097-chave-aceitar-agente.mjs`, `098-agente-confirma-fechar.mjs`, `099-agente-barra-cortar.mjs`, `questions/070-cortar-desliga-chave.md`.
