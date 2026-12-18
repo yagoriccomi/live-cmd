@@ -55,7 +55,8 @@ function helpers() {
     el: (css) => h.until(`return document.querySelector(arguments[0])`, 10000, css), // referência W3C já pronta para `origin`
     // Arrasto por ponteiro real (WebDriver Actions). HTML5 drag de DOM não é sintetizado pelo WebDriver.
     // Centro do elemento + deslocamento, em coordenadas da janela (a lista se redesenha: referência de elemento fica velha).
-    at: (css, dx = 0, dy = 0) => h.until(`const r = document.querySelector(arguments[0])?.getBoundingClientRect();
+    // Rola o alvo para a vista antes: na bateria completa sobram guias e o alvo pode ficar além da borda.
+    at: (css, dx = 0, dy = 0) => h.until(`const e = document.querySelector(arguments[0]); e?.scrollIntoView({ block: "nearest", inline: "nearest" }); const r = e?.getBoundingClientRect();
       return r && [Math.round(r.x + r.width / 2 + arguments[1]), Math.round(r.y + r.height / 2 + arguments[2])]`, 10000, css, dx, dy),
     // Arrasto por ponteiro real (WebDriver Actions).
     async drag(fromCss, toCss, dx = 0, dy = 0) {
