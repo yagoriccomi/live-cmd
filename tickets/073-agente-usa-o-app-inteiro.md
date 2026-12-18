@@ -1,5 +1,5 @@
 # 073 — Agente usa o app inteiro pelo conector MCP
-**Status:** Aberto
+**Status:** Em andamento
 **Tipo:** task
 **Origem:** Pedido do usuário (voz, 2026-12-18).
 **Blocked by:** 070
