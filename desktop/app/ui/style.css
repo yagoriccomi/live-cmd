@@ -352,3 +352,5 @@ input.rename { font:inherit; padding:0 var(--sp-4); width:12em; }
 .tree-item:hover { background:var(--surface-2); }
 .tree-item:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .tree-msg { padding:var(--sp-8); white-space:normal; }
+.admin-mark { margin-left:6px; padding:0 var(--sp-6); border-radius:var(--r-pill); font-size:.75em; border:1px solid var(--warn, #d9a400); }
+.admin-mark.locked { border-style:dashed; }
