@@ -22,6 +22,42 @@ fn io(e: windows::core::Error) -> io::Error { io::Error::other(e) }
 fn owned(h: HANDLE) -> OwnedHandle { unsafe { OwnedHandle::from_raw_handle(h.0) } }
 fn raw(h: &OwnedHandle) -> HANDLE { HANDLE(h.as_raw_handle()) }
 
+/// Processo atual elevado (UAC)?
+pub fn elevated() -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    unsafe {
+        let mut t = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).is_err() { return false; }
+        let t = owned(t);
+        let mut e = TOKEN_ELEVATION::default();
+        let mut n = 0;
+        GetTokenInformation(raw(&t), TokenElevation, Some((&mut e as *mut TOKEN_ELEVATION).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok() && e.TokenIsElevated != 0
+    }
+}
+
+/// Elevado: token "usuário comum" do Safer (sem Administradores ativo, integridade média). Não elevado: `None`.
+fn normal_token() -> Option<OwnedHandle> {
+    use windows::Win32::Security::AppLocker::*;
+    if !elevated() { return None; }
+    unsafe {
+        let mut lvl = windows::Win32::Security::SAFER_LEVEL_HANDLE::default();
+        SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, &mut lvl, None).ok()?;
+        let mut t = HANDLE::default();
+        let r = SaferComputeTokenFromLevel(lvl, None, &mut t, SAFER_COMPUTE_TOKEN_FROM_LEVEL_FLAGS(0), None);
+        let _ = SaferCloseLevel(lvl);
+        r.ok()?;
+        let t = owned(t);
+        // Safer mantém integridade alta; sem baixar para média o filho ainda conta como elevado para o UIPI.
+        let mut sid = windows::Win32::Security::PSID::default();
+        windows::Win32::Security::Authorization::ConvertStringSidToSidW(windows::core::w!("S-1-16-8192"), &mut sid).ok()?;
+        let tml = windows::Win32::Security::TOKEN_MANDATORY_LABEL { Label: windows::Win32::Security::SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
+        let r = windows::Win32::Security::SetTokenInformation(raw(&t), windows::Win32::Security::TokenIntegrityLevel, &tml as *const _ as *const core::ffi::c_void, (size_of_val(&tml) + windows::Win32::Security::GetLengthSid(sid) as usize) as u32);
+        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(sid.0)));
+        r.ok()?;
+        Some(t)
+    }
+}
+
 impl ConPty {
     /// `on` roda na thread de leitura: toda a saída, na ordem, e por fim `Exit` (após o EOF).
     pub fn spawn(cmd: &str, cwd: Option<&std::path::Path>, cols: u16, rows: u16, mut on: impl FnMut(Ev) + Send + 'static) -> io::Result<Self> {
@@ -49,7 +85,14 @@ impl ConPty {
             let mut pi = PROCESS_INFORMATION::default();
             let r = InitializeProcThreadAttributeList(Some(list), 1, None, &mut size)
                 .and_then(|_| UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, Some(hpc.0 as *const _), size_of::<HPCON>(), None, None))
-                .and_then(|_| CreateProcessW(PCWSTR::null(), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, FLAGS, None, dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())), &si.StartupInfo, &mut pi));
+                .and_then(|_| {
+                    let (cmd, dir) = (Some(PWSTR(cmd.as_mut_ptr())), dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())));
+                    // Ticket 071: app elevado não passa a elevação ao terminal comum (token de usuário comum, Safer).
+                    match normal_token() {
+                        Some(t) => CreateProcessAsUserW(Some(raw(&t)), PCWSTR::null(), cmd, None, None, false, FLAGS, None, dir, &si.StartupInfo, &mut pi),
+                        None => CreateProcessW(PCWSTR::null(), cmd, None, None, false, FLAGS, None, dir, &si.StartupInfo, &mut pi),
+                    }
+                });
             DeleteProcThreadAttributeList(list);
             if let Err(e) = r { ClosePseudoConsole(hpc); return Err(io(e)); }
             let _ = CloseHandle(pi.hThread);
@@ -140,6 +183,18 @@ impl Drop for ConPty { fn drop(&mut self) { let _ = self.kill(); } }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Ticket 071: app elevado abre terminal comum sem elevação. Só prova quando o teste roda elevado:
+    /// abrir um terminal "Como administrador" e rodar `cd desktop && cargo test --lib -- --ignored comum_de_app_elevado`.
+    #[test]
+    #[ignore]
+    fn comum_de_app_elevado_nao_e_admin() {
+        let _heavy = crate::tests::HEAVY.blocking_lock();
+        assert!(super::elevated(), "rode este teste num terminal elevado");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _p = ConPty::spawn("cmd /c net session >/dev/null 2>&1 & exit", None, 80, 25, move |e| if let Ev::Exit(c) = e { let _ = tx.send(c); }).unwrap();
+        let code = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert_ne!(code, 0, "net session passou: terminal comum herdou a elevação");
+    }
     use std::time::{Duration, Instant};
 
     /// Tira sequências OSC completas (`ESC ]` … `BEL` ou `ESC \`). O ConPTY injeta o título da janela
