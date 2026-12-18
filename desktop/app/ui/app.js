@@ -406,6 +406,12 @@ $("cfg-upd-go").onclick = async () => {
 
 // Bandeja pede uma aba com a janela já aberta.
 window.__TAURI__.event.listen("tab", (e) => tab(e.payload));
+// 073: o agente mudou uma configuração; a tela aberta relê (aparência já chega pelo evento "appearance").
+window.__TAURI__.event.listen("agent-applied", ({ payload }) => {
+  if (current === "settings") loadSettings();
+  if (payload.acao === "mudar_agentes") window.loadAgentSettings?.();
+  if (payload.acao === "mudar_perfis") for (const ms of [1500, 4000]) setTimeout(() => window.refresh?.("local"), ms);
+});
 // Minimizada: o QR sai da tela (P13); ao restaurar, volta o da OTK pendente.
 window.__TAURI__.event.listen("visible", (e) => {
   if (!e.payload) { clearInterval(ticker); expires = null; $("qr").removeAttribute("src"); show(["pair-busy", "pair-show", "pair-done", "pair-error"], "pair-busy"); }

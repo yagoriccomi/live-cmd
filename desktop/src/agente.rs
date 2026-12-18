@@ -75,6 +75,7 @@ fn registrar(cx: &Ctx, ferramenta: &str, a: &Value, res: &Result<Value, String>)
     let mut l = json!({"hora":agora,"origem":"local","agente":cx.nome,"alvo":a["alvo"].as_str().unwrap_or("local"),"ferramenta":ferramenta,
         "sessao":a["sessao"],"resultado":match res { Ok(_) => "ok".into(), Err(e) => e.clone() }});
     for k in ["texto", "nome"] { if a[k].is_string() { l[k] = resumo(&a[k]); } }
+    if NO_APP.contains(&ferramenta) && a.as_object().is_some_and(|o| !o.is_empty()) { l["detalhe"] = resumo(&json!(a.to_string())); }
     let pasta = dir().join("agente");
     let _ = std::fs::create_dir_all(&pasta);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(pasta.join(dia(agora) + ".jsonl")) { let _ = writeln!(f, "{l}"); }
@@ -119,6 +120,23 @@ async fn confirmar(ev: &ipc::Events, dados: Value) -> bool {
 
 fn derrubar_agentes() { for c in CONECTADOS.lock().unwrap().iter() { c.2.notify_one(); } }
 
+/// Prazo para o app executar uma ação do 073 (instalar atualização baixa o instalador). Testes encurtam.
+pub static PRAZO_APP_MS: AtomicU64 = AtomicU64::new(120_000);
+static ACOES: Mutex<Option<HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, String>>>>> = Mutex::new(None);
+
+/// 073: a ação roda no app (o dono das configurações e das conexões) pelo evento `agent-app`;
+/// o app devolve por `agent_app_reply`. Sem app ouvindo: `NOT_RUNNING`.
+async fn no_app(ev: &ipc::Events, acao: &str, args: &Value) -> Result<Value, String> {
+    if ev.ouvintes() == 0 { return Err("NOT_RUNNING".into()); }
+    let id = PEDIDO.fetch_add(1, Relaxed) + 1;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ACOES.lock().unwrap().get_or_insert_default().insert(id, tx);
+    ev.send("agent-app", json!({"id":id,"acao":acao,"args":args}));
+    let r = tokio::time::timeout(std::time::Duration::from_millis(PRAZO_APP_MS.load(Relaxed)), rx).await;
+    ACOES.lock().unwrap().get_or_insert_default().remove(&id);
+    match r { Ok(Ok(x)) => x, _ => Err("NOT_RUNNING".into()) }
+}
+
 /// RPCs `agent_*` do app (conexão comum, nunca a do agente).
 pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
     match op {
@@ -133,6 +151,11 @@ pub(crate) fn rpc(op: &str, args: &Value) -> Result<Value, String> {
         "agent_answer" => {
             let tx = args["id"].as_u64().and_then(|id| PENDENTES.lock().unwrap().get_or_insert_default().remove(&id));
             Ok(json!(tx.is_some_and(|t| t.send(args["ok"].as_bool() == Some(true)).is_ok())))
+        }
+        "agent_app_reply" => {
+            let tx = args["id"].as_u64().and_then(|id| ACOES.lock().unwrap().get_or_insert_default().remove(&id));
+            let r = match args["err"].as_str() { Some(e) => Err(e.to_owned()), None => Ok(args["ok"].clone()) };
+            Ok(json!(tx.is_some_and(|t| t.send(r).is_ok())))
         }
         "agent_list" => Ok(conectados()),
         "agent_log" => Ok(json!(ler_registro(args["n"].as_u64().unwrap_or(200) as usize))),
@@ -217,23 +240,47 @@ async fn ferramenta(name: &str, a: &Value, c: Option<Arc<Client>>, cx: &Ctx) -> 
             if !confirmar(&cx.ev, json!({"agente":cx.nome,"acao":"fechar","sessao":s,"rotulo":crate::agent_label(&s)})).await { return Err("DENIED".into()); }
             req(json!({"type":"session_close","session_id":s})).await.map(|_| json!(true))
         }
+        // 073: configurações e conexões são do app; o daemon só repassa (uma ferramenta por ação).
+        n if NO_APP.contains(&n) => no_app(&cx.ev, n, a).await,
         _ => Err("UNKNOWN_TOOL".into()),
     }
 }
 
-/// Ferramentas anunciadas no `tools/list`: (nome, descrição, argumentos obrigatórios além de `alvo`).
-const FERRAMENTAS: &[(&str, &str, &[&str])] = &[
-    ("listar_alvos", "Lista os PCs que o agente pode controlar (nesta versão, só \"local\").", &[]),
-    ("listar_sessoes", "Lista as sessões de terminal abertas no live-cmd do alvo.", &[]),
-    ("ler_sessao", "Lê a tela atual e o histórico recente (texto) de uma sessão.", &["sessao"]),
-    ("enviar", "Digita texto na sessão (use \"\\r\" para Enter).", &["sessao", "texto"]),
-    ("criar_sessao", "Abre uma sessão nova; \"perfil\" e \"nome\" são opcionais.", &[]),
-    ("renomear", "Troca o nome de uma sessão.", &["sessao", "nome"]),
-    ("fechar", "Fecha uma sessão. Pede \"Permitir\" ao usuário no app; sem resposta em 2 min, recusa.", &["sessao"]),
+/// Ferramentas executadas pelo app (073). A chave "Aceitar agente" fica de fora: o agente não liga a própria permissão.
+const NO_APP: &[&str] = &["ver_configuracoes", "mudar_aparencia", "mudar_servidor", "mudar_turn", "mudar_historico", "iniciar_com_windows",
+    "mudar_perfis", "mudar_agentes", "mudar_transferencia", "verificar_atualizacao", "instalar_atualizacao", "listar_pcs", "conectar_pc", "desconectar_pc"];
+
+/// Ferramentas anunciadas no `tools/list`: (nome, descrição, obrigatórios (texto), tipos de argumentos não texto ou opcionais).
+type Ferramenta = (&'static str, &'static str, &'static [&'static str], &'static [(&'static str, &'static str)]);
+const FERRAMENTAS: &[Ferramenta] = &[
+    ("listar_alvos", "Lista os PCs que o agente pode controlar (nesta versão, só \"local\").", &[], &[]),
+    ("listar_sessoes", "Lista as sessões de terminal abertas no live-cmd do alvo.", &[], &[]),
+    ("ler_sessao", "Lê a tela atual e o histórico recente (texto) de uma sessão.", &["sessao"], &[]),
+    ("enviar", "Digita texto na sessão (use \"\\r\" para Enter).", &["sessao", "texto"], &[]),
+    ("criar_sessao", "Abre uma sessão nova; \"perfil\" e \"nome\" são opcionais.", &[], &[("perfil", "string"), ("nome", "string")]),
+    ("renomear", "Troca o nome de uma sessão.", &["sessao", "nome"], &[]),
+    ("fechar", "Fecha uma sessão. Pede \"Permitir\" ao usuário no app; sem resposta em 2 min, recusa.", &["sessao"], &[]),
+    ("ver_configuracoes", "Mostra as configurações do app: servidor, TURN, histórico, iniciar com o Windows, aparência, perfis de shell, agentes, transferência e versão.", &[], &[]),
+    ("mudar_aparencia", "Muda a aparência; mande só os campos a trocar. theme: dark|ametista|magenta|cosmo; font_family: Fira Code|Cascadia Mono|Consolas|Courier New; font_size 10-24; opacity 60-100; blur 0-60.", &[],
+        &[("theme", "string"), ("font_family", "string"), ("font_size", "integer"), ("opacity", "integer"), ("blur", "integer"), ("glow", "boolean"), ("animations", "boolean")]),
+    ("mudar_servidor", "Troca o servidor de sinalização (wss://...). Reinicia a conexão do PC; as sessões continuam abertas.", &["servidor"], &[]),
+    ("mudar_turn", "Troca o caminho do arquivo .env do TURN; vazio volta ao padrão. Vale na próxima conexão.", &["caminho"], &[]),
+    ("mudar_historico", "Linhas de histórico por aba (100 a 100000); vale para abas novas.", &[], &[("linhas", "integer")]),
+    ("iniciar_com_windows", "Liga ou desliga o live-cmd ao iniciar o Windows.", &[], &[("ligado", "boolean")]),
+    ("mudar_perfis", "Substitui a lista de perfis de shell: [{label, command}] (mantenha profile_id dos que já existem). Reinicia a conexão do PC.", &[], &[("perfis", "array")]),
+    ("mudar_agentes", "Substitui a lista de agentes de IA do menu: [{id, label, command, options:[{value,label}]}].", &[], &[("agentes", "array")]),
+    ("mudar_transferencia", "Faixas de transferência de arquivos: small_mb (>=1), medium_mb (>= small_mb), rate_kbps (0 = sem limite).", &[],
+        &[("small_mb", "integer"), ("medium_mb", "integer"), ("rate_kbps", "integer")]),
+    ("verificar_atualizacao", "Diz se há versão nova do app (null = em dia).", &[], &[]),
+    ("instalar_atualizacao", "Baixa e instala a versão nova. O app reinicia e o conector cai até ele voltar.", &[], &[]),
+    ("listar_pcs", "Lista os PCs pareados e o estado da conexão de cada um.", &[], &[]),
+    ("conectar_pc", "Abre a conexão com um PC pareado (id de listar_pcs).", &["pc"], &[]),
+    ("desconectar_pc", "Fecha a conexão com um PC pareado; não remove o pareamento.", &["pc"], &[]),
 ];
-fn esquema(req: &[&str]) -> Value {
+fn esquema(req: &[&str], tipos: &[(&str, &str)]) -> Value {
     let mut props = json!({"alvo":{"type":"string","description":"PC alvo; padrão \"local\""}});
     for k in req { props[*k] = json!({"type":"string"}); }
+    for (k, t) in tipos { props[*k] = json!({"type":t}); }
     json!({"type":"object","properties":props,"required":req})
 }
 fn erro_texto(e: &str) -> String {
@@ -255,7 +302,7 @@ pub fn mcp(linha: &str, call: &mut dyn FnMut(&str, &Value) -> Result<Value, Stri
         "initialize" => Ok(json!({"protocolVersion": v["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
             "capabilities":{"tools":{}}, "serverInfo":{"name":"live-cmd","version":env!("CARGO_PKG_VERSION")}})),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": FERRAMENTAS.iter().map(|(n, d, r)| json!({"name":n,"description":d,"inputSchema":esquema(r)})).collect::<Vec<_>>()})),
+        "tools/list" => Ok(json!({"tools": FERRAMENTAS.iter().map(|(n, d, r, t)| json!({"name":n,"description":d,"inputSchema":esquema(r, t)})).collect::<Vec<_>>()})),
         "tools/call" => Ok(match call(v["params"]["name"].as_str().unwrap_or(""), &v["params"]["arguments"]) {
             Ok(ok) => json!({"content":[{"type":"text","text":ok.to_string()}]}),
             Err(e) => json!({"content":[{"type":"text","text":erro_texto(&e)}],"isError":true}),
@@ -294,6 +341,22 @@ mod tests {
         assert!(p.join(format!("{novo}.jsonl")).exists());
         let _ = std::fs::remove_dir_all(&p);
         assert_eq!(resumo(&json!("a".repeat(250))).as_str().unwrap().chars().count(), 201);
+    }
+    /// 073: sem app ouvindo devolve NOT_RUNNING; com app, a resposta de `agent_app_reply` volta ao agente.
+    #[tokio::test]
+    async fn acao_do_app_vai_e_volta() {
+        let ev = ipc::Events::default();
+        assert_eq!(no_app(&ev, "listar_pcs", &json!({})).await, Err("NOT_RUNNING".into()));
+        let mut rx = ev.ouvir();
+        let app = tokio::spawn(async move {
+            let b = rx.recv().await.unwrap();
+            let Ok(Msg::Json(v)) = ipc::read_msg(&mut &b[..]).await else { panic!() };
+            assert_eq!((v["ev"].as_str(), v["data"]["acao"].as_str(), v["data"]["args"]["pc"].as_str()), (Some("agent-app"), Some("conectar_pc"), Some("x")));
+            rpc("agent_app_reply", &json!({"id": v["data"]["id"], "err": "NOT_FOUND"})).unwrap()
+        });
+        assert_eq!(no_app(&ev, "conectar_pc", &json!({"pc":"x"})).await, Err("NOT_FOUND".into()));
+        assert_eq!(app.await.unwrap(), json!(true));
+        assert!(FERRAMENTAS.iter().filter(|f| NO_APP.contains(&f.0)).count() == NO_APP.len(), "toda ação do app está anunciada");
     }
     #[test]
     fn chave_desligada_por_padrao_e_expira_em_12h() {

@@ -368,6 +368,10 @@ pub struct Events(tokio::sync::broadcast::Sender<Vec<u8>>);
 impl Default for Events { fn default() -> Self { Events(tokio::sync::broadcast::channel(64).0) } }
 impl Events {
     pub fn send(&self, ev: &str, data: Value) { let _ = self.0.send(pack_json(&json!({"t":"app","ev":ev,"data":data}))); }
+    /// Conexões comuns abertas (só o app as abre; a do agente não ouve). Zero: app fechado.
+    pub fn ouvintes(&self) -> usize { self.0.receiver_count() }
+    #[cfg(test)]
+    pub(crate) fn ouvir(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> { self.0.subscribe() }
 }
 
 /// Servidor do pipe pronto para aceitar (o pipe já existe e o token já foi gravado).
