@@ -12,6 +12,7 @@ Os tickets deste projeto ficam em `tickets/`, um arquivo por ticket. Não há Gi
 - A spec de uma feature fica em `docs/planos/SPEC-<feature>.md`. O plano de execução fica em `docs/planos/PLANO-<feature>.md`.
 - Mapas que agrupam tickets ficam em `tickets/mapa*.md`.
 - Comentários e histórico entram no fim do arquivo, sob `## Comentários`.
+- Tickets do app Android ficam em `tickets/android/ANN-slug.md`, com numeração própria (`A01`, `A02`…), e entram em `tickets/android/mapa.md`. Os antigos 028 e 072 continuam em `tickets/`.
 
 ## Quando uma skill disser "publicar no issue tracker"
 
